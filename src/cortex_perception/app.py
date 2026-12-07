@@ -40,7 +40,7 @@ class Window(QtWidgets.QMainWindow):
             action=menu.addAction(text);action.triggered.connect(fn)
         central=QtWidgets.QWidget();self.setCentralWidget(central);layout=QtWidgets.QVBoxLayout(central)
         top=QtWidgets.QHBoxLayout();layout.addLayout(top)
-        logo=QtWidgets.QLabel();pix=QtGui.QPixmap(str(ROOT/'assets/branding/logo.png'))
+        logo=QtWidgets.QLabel();pix=QtGui.QPixmap(str(ROOT/'assets/branding/logo-dark.png'))
         if not pix.isNull():logo.setPixmap(pix.scaledToHeight(38,QtCore.Qt.SmoothTransformation));top.addWidget(logo)
         self.title=QtWidgets.QLabel('Cortex Perception — create or open a project');top.addWidget(self.title,1)
         for text,fn in [('New project',self.new_project),('Open project',self.open_project),('Add bag',self.add_directory),('Add MCAP',self.add_files)]:
@@ -49,6 +49,7 @@ class Window(QtWidgets.QMainWindow):
         self.image_topic=QtWidgets.QComboBox();source.addWidget(self.image_topic,1);source.addWidget(QtWidgets.QLabel('LiDAR:'));self.cloud_topic=QtWidgets.QComboBox();source.addWidget(self.cloud_topic,1)
         self.image_topic.currentTextChanged.connect(self.topics_changed);self.cloud_topic.currentTextChanged.connect(self.topics_changed)
         self.status=QtWidgets.QLabel('Create a project and add a bag to begin.');self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.timestamps=QtWidgets.QLabel('');self.timestamps.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);self.timestamps.setWordWrap(True);layout.addWidget(self.timestamps)
         split=QtWidgets.QSplitter();layout.addWidget(split,1)
         self.image=QtWidgets.QLabel('Camera image');self.image.setAlignment(QtCore.Qt.AlignCenter);self.image.setMinimumWidth(300);split.addWidget(self.image)
         self.view=gl.GLViewWidget();self.view.setBackgroundColor((16,18,23));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);split.addWidget(self.view);split.setSizes([700,900])
@@ -161,6 +162,8 @@ class Window(QtWidgets.QMainWindow):
         if not self.timeline.overlapping(self.cursor):parts.append('Timeline gap')
         if len(self.timeline.overlapping(self.cursor))>1:parts.append('Overlapping bags')
         self.status.setText(' | '.join(parts))
+        describe=lambda label,m: f'{label}: record {m.record_ns}, header {m.header_ns if m.header_ns is not None else "missing"}' if m else f'{label}: no message'
+        self.timestamps.setText(describe('Camera',image)+'  |  '+describe('LiDAR',cloud)+'  (nanoseconds)')
     def render_image(self):
         if self.image_data is not None:self.image.setPixmap(QtGui.QPixmap.fromImage(self.image_data).scaled(self.image.size(),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
     def resizeEvent(self,event):super().resizeEvent(event);self.render_image()
