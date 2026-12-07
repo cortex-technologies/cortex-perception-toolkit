@@ -23,9 +23,9 @@ The repo is on the external SSD, which must be mounted. `UV_LINK_MODE=copy` avoi
 
 ## Projects and recordings
 
-1. Click **New project** and choose a `.cortex.json` path. This project file stores a name, bag locations, topics and timeline position. Use **Open project** to return later.
-2. Click **Add bag** for a rosbag2 directory containing `metadata.yaml`, or **Add MCAP** to select one or more individual `.mcap` files. Add more bags to build a chronological sequence. Input files stay where they are.
-3. Select camera and point-cloud topics. The viewer seeks in the recorded files and shows a nearby LiDAR scan and the image with the nearest header timestamp within 50 ms. If no suitable match is found, the image panel says so. The displayed header-time difference is not proof of exposure/sweep synchronization.
+1. Choose **File → New Project** and select a `.cortex.json` path. The project file stores a name, bag locations, topics and timeline position. Use **File → Open Project** to return later.
+2. Choose **File → Add Bag Directory** for a rosbag2 directory containing `metadata.yaml`, or **File → Add MCAP Files** to select one or more individual `.mcap` files. Add more bags to build a chronological sequence. Input files stay where they are.
+3. Use the expandable **Project Explorer** to inspect recordings and topics; double-click a recording to seek to its start, or double-click a topic to select it. Select camera and point-cloud topics using the dropdowns as well. The viewer seeks in the recorded files and shows a nearby LiDAR scan and the image with the nearest header timestamp within 50 ms. If no suitable match is found, the image panel says so. The displayed header-time difference is not proof of exposure/sweep synchronization.
 4. Use the slider and 0.1-second buttons to navigate, or **Play** and the speed selector to browse. Gaps are shown as gaps; overlapping files are flagged. Timing is best-effort, not lossless real-time playback.
 5. Drag left in the 3D view to rotate, drag the middle mouse button to pan, and use the wheel to zoom. The cloud is rendered in its recorded frame, colored by normalized intensity when available; X is red, Y green and Z blue.
 

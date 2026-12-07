@@ -35,24 +35,59 @@ class Window(QtWidgets.QMainWindow):
         self.build_ui()
         if project_path:self.open_project_path(project_path)
     def build_ui(self):
-        menu=self.menuBar().addMenu('Project')
-        for text,fn in [('New project…',self.new_project),('Open project…',self.open_project),('Add bag directory…',self.add_directory),('Add MCAP files…',self.add_files),('Save project',self.save)]:
-            action=menu.addAction(text);action.triggered.connect(fn)
-        central=QtWidgets.QWidget();self.setCentralWidget(central);layout=QtWidgets.QVBoxLayout(central)
-        top=QtWidgets.QHBoxLayout();layout.addLayout(top)
-        logo=QtWidgets.QLabel();pix=QtGui.QPixmap(str(ROOT/'assets/branding/logo-dark.png'))
-        if not pix.isNull():logo.setPixmap(pix.scaledToHeight(38,QtCore.Qt.SmoothTransformation));top.addWidget(logo)
-        self.title=QtWidgets.QLabel('Cortex Perception — create or open a project');top.addWidget(self.title,1)
-        for text,fn in [('New project',self.new_project),('Open project',self.open_project),('Add bag',self.add_directory),('Add MCAP',self.add_files)]:
-            b=QtWidgets.QPushButton(text);b.clicked.connect(fn);top.addWidget(b)
-        source=QtWidgets.QHBoxLayout();layout.addLayout(source);source.addWidget(QtWidgets.QLabel('Camera:'))
-        self.image_topic=QtWidgets.QComboBox();source.addWidget(self.image_topic,1);source.addWidget(QtWidgets.QLabel('LiDAR:'));self.cloud_topic=QtWidgets.QComboBox();source.addWidget(self.cloud_topic,1)
+        file_menu=self.menuBar().addMenu('File')
+        for text,fn,shortcut in [('New Project…',self.new_project,'Ctrl+N'),('Open Project…',self.open_project,'Ctrl+O'),('Save Project',self.save,'Ctrl+S'),(None,None,None),('Add Bag Directory…',self.add_directory,None),('Add MCAP Files…',self.add_files,None),(None,None,None),('Exit',self.close,'Ctrl+Q')]:
+            if text is None:file_menu.addSeparator();continue
+            action=file_menu.addAction(text);action.triggered.connect(fn)
+            if shortcut:action.setShortcut(shortcut)
+        self.setStyleSheet("""
+            QMainWindow, QWidget { background: #f3f5f8; color: #263449; font-size: 13px; }
+            QLabel { background: transparent; }
+            QMenuBar, QMenu { background: #fafbfc; color: #273348; }
+            QMenuBar::item:selected, QMenu::item:selected { background: #dce7f7; color: #183e79; }
+            QFrame#sidebar { background: #e8edf4; border-right: 1px solid #cad3df; }
+            QLabel#brand { color: #233451; font-weight: 700; font-size: 14px; }
+            QLabel#section { color: #69798e; font-weight: 700; font-size: 11px; letter-spacing: 1px; }
+            QLabel#heading { color: #1c2c43; font-weight: 700; font-size: 20px; }
+            QLabel#muted { color: #718095; font-size: 12px; }
+            QLabel#dataStatus { color: #52647b; background: #eaf0f8; border: 1px solid #d9e3f0; border-radius: 4px; padding: 7px; }
+            QLabel#cameraImage { background: #1b2029; color: #a8b5c8; border: 1px solid #c8d2df; border-radius: 3px; }
+            QTreeWidget { background: #e8edf4; border: none; outline: none; padding: 3px; }
+            QTreeWidget::item { padding: 5px 2px; border-radius: 3px; }
+            QTreeWidget::item:selected { background: #cfddf1; color: #1f467e; }
+            QComboBox { background: white; border: 1px solid #cbd4df; border-radius: 3px; padding: 4px 7px; min-height: 21px; }
+            QPushButton { background: white; border: 1px solid #c6d0dd; border-radius: 3px; padding: 5px 12px; }
+            QPushButton:hover { background: #e4eefb; border-color: #7d9dca; }
+            QGroupBox { border: 1px solid #cbd4df; border-radius: 4px; margin-top: 12px; padding-top: 10px; font-weight: 600; }
+            QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+            QSplitter::handle { background: #d3dce8; }
+        """)
+        central=QtWidgets.QWidget();self.setCentralWidget(central);main=QtWidgets.QHBoxLayout(central);main.setContentsMargins(0,0,0,0);main.setSpacing(0)
+        shell=QtWidgets.QSplitter(QtCore.Qt.Horizontal);main.addWidget(shell)
+        sidebar=QtWidgets.QFrame();sidebar.setObjectName('sidebar');sidebar_layout=QtWidgets.QVBoxLayout(sidebar);sidebar_layout.setContentsMargins(14,16,14,12);sidebar_layout.setSpacing(10)
+        brand=QtWidgets.QLabel();logo=QtGui.QPixmap(str(ROOT/'assets/branding/logo-dark.png'))
+        if not logo.isNull():brand.setPixmap(logo.scaledToWidth(150,QtCore.Qt.SmoothTransformation))
+        sidebar_layout.addWidget(brand)
+        brand_name=QtWidgets.QLabel('PERCEPTION');brand_name.setObjectName('section');sidebar_layout.addWidget(brand_name)
+        sidebar_layout.addSpacing(8)
+        section=QtWidgets.QLabel('PROJECT EXPLORER');section.setObjectName('section');sidebar_layout.addWidget(section)
+        self.project_tree=QtWidgets.QTreeWidget();self.project_tree.setHeaderHidden(True);self.project_tree.setIndentation(16);self.project_tree.itemDoubleClicked.connect(self.tree_activated);sidebar_layout.addWidget(self.project_tree,1)
+        side_hint=QtWidgets.QLabel('File menu: create or open a project, then add recordings.');side_hint.setObjectName('muted');side_hint.setWordWrap(True);sidebar_layout.addWidget(side_hint);shell.addWidget(sidebar)
+        workspace=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(workspace);layout.setContentsMargins(16,10,16,10);layout.setSpacing(6)
+        heading=QtWidgets.QHBoxLayout();layout.addLayout(heading)
+        titlecol=QtWidgets.QVBoxLayout();titlecol.setSpacing(2);heading.addLayout(titlecol,1)
+        heading_label=QtWidgets.QLabel('Bag Viewer');heading_label.setObjectName('heading');titlecol.addWidget(heading_label)
+        self.title=QtWidgets.QLabel('No project open');self.title.setObjectName('muted');titlecol.addWidget(self.title)
+        offline=QtWidgets.QLabel('●  OFFLINE INSPECTION');offline.setObjectName('section');heading.addWidget(offline)
+        source=QtWidgets.QHBoxLayout();source.setSpacing(8);layout.addLayout(source);source.addWidget(QtWidgets.QLabel('Camera'))
+        self.image_topic=QtWidgets.QComboBox();source.addWidget(self.image_topic,1);source.addSpacing(12);source.addWidget(QtWidgets.QLabel('Point cloud'));self.cloud_topic=QtWidgets.QComboBox();source.addWidget(self.cloud_topic,1)
         self.image_topic.currentTextChanged.connect(self.topics_changed);self.cloud_topic.currentTextChanged.connect(self.topics_changed)
-        self.status=QtWidgets.QLabel('Create a project and add a bag to begin.');self.status.setWordWrap(True);layout.addWidget(self.status)
-        self.timestamps=QtWidgets.QLabel('');self.timestamps.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);self.timestamps.setWordWrap(True);layout.addWidget(self.timestamps)
         split=QtWidgets.QSplitter();layout.addWidget(split,1)
-        self.image=QtWidgets.QLabel('Camera image');self.image.setAlignment(QtCore.Qt.AlignCenter);self.image.setMinimumWidth(300);split.addWidget(self.image)
-        self.view=gl.GLViewWidget();self.view.setBackgroundColor((16,18,23));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);split.addWidget(self.view);split.setSizes([700,900])
+        camera_group=QtWidgets.QGroupBox('Camera');camera_layout=QtWidgets.QVBoxLayout(camera_group);camera_layout.setContentsMargins(7,14,7,7)
+        self.image=QtWidgets.QLabel('Open a project and add a bag to inspect camera data.');self.image.setObjectName('cameraImage');self.image.setWordWrap(True);self.image.setAlignment(QtCore.Qt.AlignCenter);self.image.setMinimumWidth(180);self.image.setMinimumHeight(140);self.image.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);camera_layout.addWidget(self.image);split.addWidget(camera_group)
+        cloud_group=QtWidgets.QGroupBox('Point cloud');cloud_layout=QtWidgets.QVBoxLayout(cloud_group);cloud_layout.setContentsMargins(7,14,7,7)
+        self.view=gl.GLViewWidget();self.view.setBackgroundColor((21,25,34));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);self.view.setMinimumHeight(140);cloud_layout.addWidget(self.view);split.addWidget(cloud_group);split.setMinimumHeight(190);split.setSizes([550,750]);shell.addWidget(workspace);shell.setSizes([240,1360]);shell.setStretchFactor(1,1)
+        timeline_label=QtWidgets.QLabel('TIMELINE');timeline_label.setObjectName('section');layout.addWidget(timeline_label)
         controls=QtWidgets.QHBoxLayout();layout.addLayout(controls)
         for text,fn in [('◀ 0.1s',lambda:self.step(-100_000_000)),('Play',self.toggle_play),('0.1s ▶',lambda:self.step(100_000_000))]:
             button=QtWidgets.QPushButton(text);button.clicked.connect(fn);controls.addWidget(button)
@@ -60,7 +95,32 @@ class Window(QtWidgets.QMainWindow):
         self.speed=QtWidgets.QComboBox();self.speed.addItems(['0.25×','0.5×','1×']);self.speed.setCurrentIndex(0);controls.addWidget(self.speed)
         self.slider=QtWidgets.QSlider(QtCore.Qt.Horizontal);self.slider.setRange(0,1_000_000);self.slider.sliderMoved.connect(self.slider_changed);self.slider.sliderReleased.connect(self.save);controls.addWidget(self.slider,1)
         self.time_label=QtWidgets.QLabel('00:00.000');controls.addWidget(self.time_label)
-        hint=QtWidgets.QLabel('Left-drag to rotate; middle-drag to pan; wheel to zoom. Intensity colors are normalized per scan. Times are bag record times; matching uses message headers and does not establish sensor synchronization.');hint.setWordWrap(True);layout.addWidget(hint)
+        self.status=QtWidgets.QLabel('Create or open a project using the File menu.');self.status.setObjectName('dataStatus');self.status.setWordWrap(False);self.status.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(self.status)
+        self.timestamps=QtWidgets.QLabel('');self.timestamps.setObjectName('muted');self.timestamps.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);self.timestamps.setWordWrap(False);self.timestamps.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(self.timestamps)
+        hint=QtWidgets.QLabel('Left drag: rotate  ·  Middle drag: pan  ·  Wheel: zoom  ·  Header matching does not establish sensor synchronization')
+        hint.setObjectName('muted');hint.setWordWrap(False);hint.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(hint);self.refresh_tree()
+    def refresh_tree(self):
+        self.project_tree.clear()
+        if not self.project:
+            item=QtWidgets.QTreeWidgetItem(['No project open']);item.setDisabled(True);self.project_tree.addTopLevelItem(item);return
+        root=QtWidgets.QTreeWidgetItem([self.project.name]);root.setToolTip(0,str(self.project_path or ''));self.project_tree.addTopLevelItem(root)
+        recordings=QtWidgets.QTreeWidgetItem(['Recordings']);root.addChild(recordings)
+        for bag in self.timeline.bags if self.timeline else []:
+            child=QtWidgets.QTreeWidgetItem([Path(bag.path).name]);child.setToolTip(0,bag.path);child.setData(0,QtCore.Qt.UserRole,('bag',bag.start_ns));recordings.addChild(child)
+        if not recordings.childCount():
+            child=QtWidgets.QTreeWidgetItem(['No recordings']);child.setDisabled(True);recordings.addChild(child)
+        topics=QtWidgets.QTreeWidgetItem(['Topics']);root.addChild(topics)
+        for combo,kind in ((self.image_topic,'image'),(self.cloud_topic,'cloud')):
+            for i in range(1,combo.count()):
+                value=combo.itemText(i);child=QtWidgets.QTreeWidgetItem([value]);child.setData(0,QtCore.Qt.UserRole,(kind,value));topics.addChild(child)
+        root.setExpanded(True);recordings.setExpanded(True);topics.setExpanded(True)
+    def tree_activated(self,item,column):
+        payload=item.data(0,QtCore.Qt.UserRole)
+        if not payload:return
+        kind,value=payload
+        if kind=='bag' and self.timeline:self.pause();self.cursor=value;self.show_cursor();self.schedule();self.save()
+        elif kind=='image':self.image_topic.setCurrentText(value)
+        elif kind=='cloud':self.cloud_topic.setCurrentText(value)
     def new_project(self):
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,'Create project',str(Path.home()/'cortex-project.cortex.json'),'Cortex project (*.cortex.json)')
         if not path:return
@@ -108,6 +168,7 @@ class Window(QtWidgets.QMainWindow):
             elif choices:combo.setCurrentText('/image_raw/compressed' if '/image_raw/compressed' in choices else '/hesai/pandar' if '/hesai/pandar' in choices else choices[0])
             combo.blockSignals(False)
         if self.project:self.project.image_topic=self.image_topic.currentText();self.project.cloud_topic=self.cloud_topic.currentText()
+        self.refresh_tree()
     def topics_changed(self):
         if not self.project:return
         self.project.image_topic=self.image_topic.currentText();self.project.cloud_topic=self.cloud_topic.currentText();self.save();self.schedule()
@@ -161,9 +222,9 @@ class Window(QtWidgets.QMainWindow):
         parts=[f'Project: {self.project.name}',f'Bags: {len(self.timeline.bags)}',f'Pair header difference: {gap}',f'Image source: {name(image)}',f'Cloud source: {name(cloud)}',f'Cloud frame: {cloud.message.header.frame_id if cloud else "none"}',f'Points: {len(cloud_data[0]):,}' if cloud_data else 'No cloud near this time']
         if not self.timeline.overlapping(self.cursor):parts.append('Timeline gap')
         if len(self.timeline.overlapping(self.cursor))>1:parts.append('Overlapping bags')
-        self.status.setText(' | '.join(parts))
+        self.status.setText(f'{len(self.timeline.bags)} bag(s)  ·  Header difference: {gap}  ·  '+(f'{len(cloud_data[0]):,} points' if cloud_data else 'No cloud near this time')+('  ·  Timeline gap' if not self.timeline.overlapping(self.cursor) else '')+('  ·  Overlapping bags' if len(self.timeline.overlapping(self.cursor))>1 else ''));self.status.setToolTip(' | '.join(parts))
         describe=lambda label,m: f'{label}: record {m.record_ns}, header {m.header_ns if m.header_ns is not None else "missing"}' if m else f'{label}: no message'
-        self.timestamps.setText(describe('Camera',image)+'  |  '+describe('LiDAR',cloud)+'  (nanoseconds)')
+        self.timestamps.setText(describe('Camera',image)+'  |  '+describe('LiDAR',cloud)+'  (nanoseconds)');self.timestamps.setToolTip(self.timestamps.text())
     def render_image(self):
         if self.image_data is not None:self.image.setPixmap(QtGui.QPixmap.fromImage(self.image_data).scaled(self.image.size(),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
     def resizeEvent(self,event):super().resizeEvent(event);self.render_image()
