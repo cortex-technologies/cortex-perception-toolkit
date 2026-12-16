@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 import numpy as np
-from cortex_perception.bags import decode_cloud
+from cortex_perception.bags import decode_cloud, decode_rings
 
 class RosFreeCloudTests(unittest.TestCase):
     def test_organized_big_endian_cloud_with_row_padding(self):
@@ -21,6 +21,20 @@ class RosFreeCloudTests(unittest.TestCase):
         xyz,_=decode_cloud(cloud);self.assertEqual(len(xyz),1)
         cloud.fields=fields[:2]
         with self.assertRaisesRegex(ValueError,'xyz|XYZ'):decode_cloud(cloud)
+
+    def test_rings_follow_the_same_finite_mask_stride_and_endianness(self):
+        fields=[SimpleNamespace(name=n,offset=o,datatype=t,count=1) for n,o,t in [('x',0,7),('y',4,7),('z',8,7),('ring',12,4)]]
+        raw=[(1,2,3,7),(float('nan'),2,3,9),(5,6,7,11)];data=bytearray(60)
+        for index,(x,y,z,ring) in enumerate(raw):
+            base=index*20
+            for offset,value,dtype in ((0,x,'>f4'),(4,y,'>f4'),(8,z,'>f4'),(12,ring,'>u2')):
+                buffer=np.asarray(value,dtype=dtype).tobytes();data[base+offset:base+offset+len(buffer)]=buffer
+        cloud=SimpleNamespace(fields=fields,width=1,height=3,point_step=16,row_step=20,is_bigendian=True,data=data)
+        xyz,colors=decode_cloud(cloud);rings=decode_rings(cloud)
+        np.testing.assert_allclose(xyz,[[1,2,3],[5,6,7]])
+        np.testing.assert_array_equal(rings,[7,11]);self.assertEqual(len(rings),len(xyz));self.assertTrue(np.issubdtype(rings.dtype,np.integer))
+        cloud.fields=fields[:3]
+        self.assertIsNone(decode_rings(cloud))
 
     def test_reads_mcap_and_rosbag_directory_without_ros(self):
         import tempfile

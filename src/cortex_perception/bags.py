@@ -117,11 +117,10 @@ def decode_image(message):
     return cv2.cvtColor(image,conversion) if conversion else image.copy()
 
 
-def decode_cloud(message):
+def _cloud_array(message,names):
     types={1:'i1',2:'u1',3:'i2',4:'u2',5:'i4',6:'u4',7:'f4',8:'f8'}
     fields={f.name:f for f in message.fields}
     if not all(name in fields for name in ('x','y','z')):raise ValueError('Point cloud must contain XYZ fields')
-    names=['x','y','z']+(['intensity'] if 'intensity' in fields else [])
     endian='>' if message.is_bigendian else '<';formats=[];offsets=[]
     for name in names:
         field=fields[name]
@@ -132,10 +131,22 @@ def decode_cloud(message):
     if message.row_step < message.width*message.point_step:raise ValueError('Invalid point cloud row stride')
     if len(message.data)<message.row_step*message.height:raise ValueError('Point cloud data is truncated')
     dtype=np.dtype({'names':names,'formats':formats,'offsets':offsets,'itemsize':message.point_step})
-    raw=np.ndarray((message.height,message.width),dtype=dtype,buffer=message.data,strides=(message.row_step,message.point_step))
+    return np.ndarray((message.height,message.width),dtype=dtype,buffer=message.data,strides=(message.row_step,message.point_step)),fields
+
+
+def decode_cloud(message):
+    fields={f.name for f in message.fields};names=['x','y','z']+(['intensity'] if 'intensity' in fields else [])
+    raw,_=_cloud_array(message,names)
     xyz=np.column_stack([raw[n].ravel() for n in ('x','y','z')]);finite=np.isfinite(xyz).all(axis=1);xyz=xyz[finite].astype(np.float32)
     values=np.asarray(raw['intensity'].ravel()[finite],dtype=np.float32) if 'intensity' in fields else xyz[:,2]
     colors=np.ones((len(xyz),4),dtype=np.float32);good=np.isfinite(values)
     if good.any():
         lo,hi=np.percentile(values[good],[2,98]);v=np.zeros(len(values),np.float32);v[good]=np.clip((values[good]-lo)/max(hi-lo,1e-6),0,1);colors[:,:3]=(.15+.85*v)[:,None]
     return xyz,colors
+
+
+def decode_rings(message):
+    if not any(f.name=='ring' for f in message.fields):return None
+    raw,_=_cloud_array(message,['x','y','z','ring'])
+    xyz=np.column_stack([raw[n].ravel() for n in ('x','y','z')]);finite=np.isfinite(xyz).all(axis=1)
+    return raw['ring'].ravel()[finite].astype(int)

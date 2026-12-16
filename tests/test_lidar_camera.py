@@ -1,7 +1,8 @@
 import unittest
 import cv2
 import numpy as np
-from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_size, rectify_image, rectify_points, solve_reviews
+from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_center_x, pattern_size, rectify_image, rectify_points, solve_reviews
+from cortex_perception.lidar_camera_core import board_edges, refine_with_edges
 from cortex_perception.camera_calibration import Board
 
 class LidarCameraTests(unittest.TestCase):
@@ -16,6 +17,8 @@ class LidarCameraTests(unittest.TestCase):
         result=solve_reviews(rows)
         np.testing.assert_allclose(result['rotation'],np.eye(3),atol=1e-10)
         np.testing.assert_allclose(result['translation_m'],translation,atol=1e-10)
+        self.assertEqual(result['method'],'planes');self.assertEqual(result['edge_pair_count'],0)
+        self.assertTrue(all(row['side_error_m'] is None for row in result['residuals']))
     def test_pose_rejects_missing_board(self):
         with self.assertRaisesRegex(ValueError, 'not detected'):
             camera_board_pose(np.zeros((100,100,3),dtype=np.uint8),Board('checkerboard',9,6,.04,.015),np.eye(3),np.zeros(5))
@@ -47,3 +50,71 @@ class RectifyTests(unittest.TestCase):
     def test_image_undistorts_with_the_same_size_and_type(self):
         image=np.zeros((24,32,3),np.uint8);K=np.array([[40.,0,16],[0,40,12],[0,0,1.]])
         out=rectify_image(image,K,np.zeros(5));self.assertEqual(out.shape,image.shape);self.assertEqual(out.dtype,image.dtype);np.testing.assert_array_equal(out,image)
+
+
+class SheetEdgeTests(unittest.TestCase):
+    def test_pattern_centre_for_both_targets_and_dicts(self):
+        for board,expected in ((Board('checkerboard',9,6,.04,.015),.16),(Board('charuco',10,7,.04,.015),.20)):
+            self.assertAlmostEqual(pattern_center_x(board),expected)
+            self.assertAlmostEqual(pattern_center_x(board.to_dict()),expected)
+
+    def test_chords_grow_past_a_tight_selection_and_reject_an_extended_hand(self):
+        width=.594;rows=(-.15,-.05,.05,.15);xs=np.linspace(-width/2,width/2,60)
+        points=[];rings=[];hand=np.linspace(-width/2,.45,75)
+        for ring,(y,samples) in enumerate(zip(rows+( -.25,),(xs,xs,xs,xs,hand))):
+            points.extend([[x,y,0] for x in samples]);rings.extend([ring]*len(samples))
+        points=np.asarray(points,float);rings=np.asarray(rings);inliers=np.abs(points[:,0])<=.11
+        result=board_edges(points,rings,inliers,[0,0,1],[0,0,0],width)
+        self.assertEqual(result['midpoints'].shape,(4,3));np.testing.assert_allclose(result['midpoints'][:,0],0,atol=1e-9)
+        np.testing.assert_allclose(sorted(result['midpoints'][:,1]),rows,atol=1e-9);np.testing.assert_allclose(result['midpoints'][:,2],0,atol=1e-9)
+        lengths=np.linalg.norm(result['right']-result['left'],axis=1);np.testing.assert_allclose(lengths,width,atol=1e-9)
+        ends=np.sort(np.column_stack([result['left'][:,0],result['right'][:,0]]),axis=1)
+        np.testing.assert_allclose(ends[:,0],-width/2,atol=1e-9);np.testing.assert_allclose(ends[:,1],width/2,atol=1e-9)
+
+    def test_chords_handle_azimuth_wrap(self):
+        width=.594;x=-1.;ys=np.linspace(-width/2,width/2,60)
+        points=np.column_stack([np.full_like(ys,x),ys,np.zeros_like(ys)]);rings=np.zeros(len(ys),int);inliers=np.abs(ys)<=.1
+        result=board_edges(points,rings,inliers,[0,0,1],[-1,0,0],width)
+        self.assertEqual(result['midpoints'].shape,(1,3));np.testing.assert_allclose(result['midpoints'][0],[-1,0,0],atol=1e-9)
+        np.testing.assert_allclose(np.linalg.norm(result['right'][0]-result['left'][0]),width,atol=1e-9)
+
+    def test_refine_rejects_nonfinite_input(self):
+        board=Board('checkerboard',9,6,.04,.015).to_dict()
+        rows=[{'camera_rvec':[0,0,0],'camera_tvec':[0,0,1],'board':board,'plane_points_m':[[0,0,0]],'edges':{'midpoints':[[.16,0,0]]}}]
+        with self.assertRaises(ValueError):refine_with_edges(np.full((3,3),np.nan),np.zeros(3),rows)
+        with self.assertRaises(ValueError):refine_with_edges(np.eye(3),np.array([0,np.nan,0]),rows)
+        rows[0]['plane_points_m']=[[0,np.nan,0]]
+        with self.assertRaises(ValueError):refine_with_edges(np.eye(3),np.zeros(3),rows)
+
+    def test_edge_refinement_recovers_sideways_position_better_than_planes(self):
+        board=Board('checkerboard',9,6,.04,.015);width=.594
+        cx=pattern_center_x(board);cy=(board.rows-1)*board.square_m/2;translation=np.array([.3,-.2,.5])
+        poses=[((0,0,0),(.02,.01,1.45)),((3,0,18),(-.05,.02,1.40)),((-3,0,-18),(.06,-.03,1.50)),((0,3,-10),(.01,.05,1.42)),((0,-3,10),(-.04,-.04,1.48)),((2,2,18),(.04,.04,1.38)),((-2,2,-18),(-.06,.03,1.52)),((2,-2,14),(.05,-.05,1.46)),((-2,-2,-14),(-.02,.06,1.44))]
+        for euler,center in poses:self.assertLessEqual(np.linalg.norm(np.radians(euler)),np.radians(20))
+        rng=np.random.default_rng(7);rows=[]
+        for index,(euler,center) in enumerate(poses):
+            rb=cv2.Rodrigues(np.radians(euler))[0];rvec=cv2.Rodrigues(rb)[0].ravel();tb=np.asarray(center,float)
+            xs,ys=np.meshgrid(np.linspace(-.18,.18,12),np.linspace(-.12,.12,9))
+            board_pts=np.column_stack([cx+xs.ravel(),cy+ys.ravel(),np.zeros(xs.size)])
+            camera_pts=(rb@board_pts.T).T+tb;lidar_pts=(camera_pts-translation)
+            lidar_pts=lidar_pts+lidar_pts/np.linalg.norm(lidar_pts,axis=1,keepdims=True)*rng.normal(0,.01,(len(lidar_pts),1))
+            plane_center=lidar_pts.mean(axis=0);_,_,vt=np.linalg.svd(lidar_pts-plane_center,full_matrices=False);plane_normal=vt[-1]
+            if plane_normal@(rb[:,2])<0:plane_normal=-plane_normal
+            if plane_normal@plane_center<0:plane_normal=-plane_normal
+            camera_normal=rb[:,2];camera_center=rb@np.array([cx,cy,0])+tb
+            if camera_normal@camera_center<0:camera_normal=-camera_normal
+            sampled=lidar_pts[np.linspace(0,len(lidar_pts)-1,80).round().astype(int)]
+            mids=[];left=[];right=[]
+            for y in cy+np.array([-.095,-.038,.032,.085]):
+                for x,store in ((cx,mids),(cx-width/2,left),(cx+width/2,right)):
+                    p=rb@np.array([x,y,0])+tb-translation
+                    p=p+p/np.linalg.norm(p)*rng.normal(0,.01);store.append(p)
+            rows.append({'id':f'p{index}','decision':'keep','camera_normal':camera_normal.tolist(),'camera_center':camera_center.tolist(),'plane':{'normal':plane_normal.tolist(),'center':plane_center.tolist()},'camera_rvec':rvec.tolist(),'camera_tvec':tb.tolist(),'board':board.to_dict(),'plane_points_m':sampled.tolist(),'edges':{'left':np.array(left).tolist(),'right':np.array(right).tolist(),'midpoints':np.array(mids).tolist()},'sheet_width_m':width})
+        edged=solve_reviews(rows)
+        old=[{key:value for key,value in row.items() if key not in ('camera_rvec','camera_tvec','plane_points_m','edges','sheet_width_m')} for row in rows]
+        planes=solve_reviews(old)
+        self.assertEqual(edged['status'],'experimental_unvalidated');self.assertEqual(edged['method'],'planes_and_edges');self.assertEqual(edged['edge_pair_count'],len(rows))
+        self.assertEqual(planes['method'],'planes');self.assertTrue(all(row['side_error_m'] is not None for row in edged['residuals']))
+        edge_error=np.linalg.norm((np.asarray(edged['translation_m'])-translation)[:2])*1000
+        plane_error=np.linalg.norm((np.asarray(planes['translation_m'])-translation)[:2])*1000
+        self.assertLess(edge_error,10);self.assertLess(edge_error,plane_error*.5)
