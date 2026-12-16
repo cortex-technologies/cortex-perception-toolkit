@@ -118,3 +118,23 @@ class SheetEdgeTests(unittest.TestCase):
         edge_error=np.linalg.norm((np.asarray(edged['translation_m'])-translation)[:2])*1000
         plane_error=np.linalg.norm((np.asarray(planes['translation_m'])-translation)[:2])*1000
         self.assertLess(edge_error,10);self.assertLess(edge_error,plane_error*.5)
+
+class WrongPlaneTests(unittest.TestCase):
+    def rows(self):
+        import cv2
+        R=cv2.Rodrigues(np.array([1.5,.1,-.1]))[0];t=np.array([-.1,-.08,-.05]);rows=[]
+        for ax,ay in ((0,0),(.35,0),(-.35,0),(0,.35),(0,-.35),(.25,.25),(-.25,.25),(.2,-.3)):
+            n=cv2.Rodrigues(np.array([ax,ay,0.]))[0][:,2];c=np.array([.05*ax,.1*ay,1.]);nl=R.T@n
+            rows.append({'id':len(rows),'decision':'keep','camera_normal':n.tolist(),'camera_center':c.tolist(),'plane':{'normal':nl.tolist(),'center':(R.T@(c-t)).tolist()}})
+        return rows,R,t
+    def test_one_wall_plane_does_not_drag_the_solution_and_is_flagged(self):
+        from cortex_perception.lidar_camera import disagrees
+        rows,R,t=self.rows();row=rows[3]['plane'];row['center']=(np.array(row['center'])*2.6).tolist()
+        result=solve_reviews(rows);np.testing.assert_allclose(result['translation_m'],t,atol=.015);np.testing.assert_allclose(result['rotation'],R,atol=1e-3)
+        self.assertEqual([x['id'] for x in result['residuals'] if disagrees(x)],[3])
+    def test_clean_rows_are_not_flagged(self):
+        from cortex_perception.lidar_camera import disagrees
+        rows,R,t=self.rows();result=solve_reviews(rows);np.testing.assert_allclose(result['translation_m'],t,atol=1e-9);self.assertFalse(any(map(disagrees,result['residuals'])))
+    def test_distance_check(self):
+        from cortex_perception.lidar_camera import board_distances
+        self.assertTrue(board_distances([0,0,1.17],[1.34,-2.73,1.47])[2]);self.assertFalse(board_distances([-.1,0,.9],[.09,-.97,.1])[2])

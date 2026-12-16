@@ -273,7 +273,7 @@ class BatchFourTests(unittest.TestCase):
         w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;panel=w.lidar_camera_page
         panel.review_path=root/'lidar_camera_calibration'/'reviews.json';panel.review_path.parent.mkdir(parents=True,exist_ok=True)
         panel.reviews={};panel.key='k';panel.pair=(SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000),SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000),None,'/camera','/cloud')
-        panel.xyz=np.zeros((2,3),np.float32);panel.selection=None;panel.fit={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array(extent),'inliers':np.ones(2,bool)};panel.pose={'camera_normal':[0,0,1.],'camera_center':[0,0,1.],'reprojection_rms_px':.1}
+        panel.xyz=np.zeros((2,3),np.float32);panel.selection=None;panel.fit={'normal':np.array([0,0,1.]),'center':np.array([0,0,1.]),'rms_m':.001,'extent_m':np.array(extent),'inliers':np.ones(2,bool)};panel.pose={'camera_normal':[0,0,1.],'camera_center':[0,0,1.],'reprojection_rms_px':.1}
         panel.analyze_camera=lambda:None
         return panel
     def test_plane_caption_warns_when_larger_than_the_board(self):
@@ -474,7 +474,7 @@ class BatchSixTests(unittest.TestCase):
             root=Path(d);panel,xyz=self.edge_panel(root);panel.review_path=root/'lidar_camera_calibration'/'reviews.json';panel.review_path.parent.mkdir(parents=True,exist_ok=True)
             panel.sheet_width.setValue(.7)
             count=250;panel.xyz=np.column_stack([np.arange(count),np.zeros(count),np.zeros(count)]).astype(np.float32);panel.colors=np.ones((count,4),np.float32);panel.selection=None
-            panel.fit={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array([.4,.28]),'inliers':np.ones(count,bool)}
+            panel.fit={'normal':np.array([0,0,1.]),'center':np.array([0,0,1.]),'rms_m':.001,'extent_m':np.array([.4,.28]),'inliers':np.ones(count,bool)}
             panel.edges={'left':np.array([[1.,2,3]]),'right':np.array([[4.,5,6]]),'midpoints':np.array([[2.5,3.5,4.5]])};panel.edges_available=True
             panel.pose={'camera_normal':[0,0,1.],'camera_center':[0,0,1.],'reprojection_rms_px':.1,'rvec':[.1,.2,.3],'tvec':[.4,.5,.6]};panel.analyze_camera=lambda:None
             panel.decision('keep')
@@ -505,7 +505,7 @@ class BatchSixTests(unittest.TestCase):
             with patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(QtWidgets.QMessageBox,'information') as information:
                 panel.solve()
             warning.assert_not_called();text=information.call_args.args[2];self.assertIn('Matched board planes only. Sideways position may be weak.',text);self.assertIn('Normal condition number:',text);self.assertIn('Translation (m):',text);self.assertIn('Saved experimental_extrinsics.json.',text)
-            result={'status':'experimental_unvalidated','method':'planes_and_edges','rotation':[[1,0,0],[0,1,0],[0,0,1]],'translation_m':[.3,-.2,.5],'pair_count':3,'edge_pair_count':2,'normal_condition_number':4.5,'residuals':[{'side_error_m':.004},{'side_error_m':-.006},{'side_error_m':.002}]}
+            result={'status':'experimental_unvalidated','method':'planes_and_edges','rotation':[[1,0,0],[0,1,0],[0,0,1]],'translation_m':[.3,-.2,.5],'pair_count':3,'edge_pair_count':2,'normal_condition_number':4.5,'residuals':[{'normal_error_deg':0.,'plane_error_m':0.,'side_error_m':.004},{'normal_error_deg':0.,'plane_error_m':0.,'side_error_m':-.006},{'normal_error_deg':0.,'plane_error_m':0.,'side_error_m':.002}]}
             with patch('cortex_perception.lidar_camera_panel.solve_reviews',return_value=result),patch.object(QtWidgets.QMessageBox,'information') as information:
                 panel.solve()
             text=information.call_args.args[2];self.assertIn('Matched board planes and side edges (edges from 2 of 3 pairs).',text);self.assertIn('4.0 mm',text);self.assertIn('Normal condition number: 4.5.',text)

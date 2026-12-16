@@ -13,7 +13,7 @@ from .cloud_view import COLOR_MODES, PLANE, SELECTED, CloudView, display_colors
 from .timeline import CLOUD_TYPES, IMAGE_TYPES, topics_of
 from .track import Track, bag_segments, state_segments
 from .widgets import BoardFields, ElidedLabel, ImageView, Inspector, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
-from .lidar_camera import camera_board_pose, load_intrinsics, oversized_plane, pattern_size, rectify_image, rectify_points, save_json, solve_reviews
+from .lidar_camera import board_distances, camera_board_pose, disagrees, load_intrinsics, oversized_plane, pattern_size, rectify_image, rectify_points, save_json, solve_reviews
 from .dataset_ui import confirm_resample
 from .lidar_camera_dataset import sample_pairs, load_pairs
 from .lidar_camera_core import board_edges, fit_plane, screen_rectangle_mask, serialize_plane, restore_plane, colorize_cloud
@@ -142,11 +142,18 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.update_edges()
         if self.xyz is not None:self.draw_cloud()
         else:self.update_metrics()
+    def distance_problem(self):
+        """Explain a fitted plane that cannot be the board the camera sees, or return an empty string."""
+        if self.fit is None or not self.pose or self.pose.get('camera_center') is None or self.fit.get('center') is None:return ''
+        camera,lidar,wrong=board_distances(self.pose['camera_center'],self.fit['center'])
+        return f'The camera sees the board {camera:.1f} m away, but the fitted plane is {lidar:.1f} m from the LiDAR. It may be a wall.' if wrong else ''
     def update_metrics(self):
         if self.fit is not None:
             board=self.board();pattern=pattern_size(board);large=oversized_plane(self.fit['extent_m'],board)
             text=f"Plane {self.fit['extent_m'][0]:.2f} × {self.fit['extent_m'][1]:.2f} m, {self.fit['rms_m']*1000:.1f} mm error"
             tooltip=f'The pattern is {pattern[0]:.2f} × {pattern[1]:.2f} m. Select only the board and fit again.' if large else ''
+            far=self.distance_problem()
+            if far:tooltip=(tooltip+'\n' if tooltip else '')+far
             if self.edges_available:
                 count=len(self.edges['midpoints']) if self.edges is not None else 0
                 if count:text+=f' · edges on {count} rows'
@@ -154,8 +161,8 @@ class LidarCameraPanel(QtWidgets.QWidget):
                     text+=' · no edges found';edge_tip='The sheet edges were not found. Check the sheet width, or keep the pair for its plane only.'
                     tooltip=(tooltip+'\n' if tooltip else '')+edge_tip
             text+=f" · {self.fit['inliers'].sum():,} points"
-            self.metrics.set_color(theme.WARNING if large else None);self.metrics.setToolTip(tooltip)
-            self.metrics.setText(('Larger than the board · ' if large else '')+text)
+            self.metrics.set_color(theme.WARNING if large or far else None);self.metrics.setToolTip(tooltip)
+            self.metrics.setText(('Not the board? · ' if far else '')+('Larger than the board · ' if large else '')+text)
         elif self.selection is not None:
             self.metrics.set_color(None);self.metrics.setToolTip('');self.metrics.setText(f'{int(self.selection.sum()):,} points selected')
         else:
@@ -398,6 +405,8 @@ class LidarCameraPanel(QtWidgets.QWidget):
             if oversized_plane(extent,board):
                 pattern=pattern_size(board)
                 if QtWidgets.QMessageBox.question(self,'Plane larger than the board',f'The fitted plane is {extent[0]:.2f} × {extent[1]:.2f} m, larger than the {pattern[0]:.2f} × {pattern[1]:.2f} m pattern. A wall or other background would spoil the calibration.\n\nKeep it anyway?',QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No,QtWidgets.QMessageBox.No)!=QtWidgets.QMessageBox.Yes:return
+        far=self.distance_problem() if value=='keep' else ''
+        if far and QtWidgets.QMessageBox.question(self,'Plane is not at the board distance',far+'\n\nKeep it anyway?',QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No,QtWidgets.QMessageBox.No)!=QtWidgets.QMessageBox.Yes:return
         im,pc,_,camera,cloud=self.pair
         plane_points=None
         if self.fit is not None and self.xyz is not None:
@@ -442,5 +451,9 @@ class LidarCameraPanel(QtWidgets.QWidget):
             median=f'{np.median(errors)*1000:.1f} mm' if errors else 'not available'
             matched=f"Matched board planes and side edges (edges from {result['edge_pair_count']} of {result['pair_count']} pairs). Median absolute sideways error: {median}."
         else:matched='Matched board planes only. Sideways position may be weak.'
-        QtWidgets.QMessageBox.information(self,'Experimental calibration',f"Used {result['pair_count']} pairs. {matched}\nNormal condition number: {cond:.1f}.\nTranslation (m): {np.round(result['translation_m'],4)}\n\nSaved experimental_extrinsics.json. Large condition numbers indicate weak pose diversity. Inspect projections and validate independently before use.")
+        bad=[row for row,item in zip([x for x in rows if x.get('plane') and x.get('camera_normal') and x.get('camera_center')],result['residuals']) if disagrees(item)]
+        if bad:
+            numbers=[str(n) for n in map(self.review_pair_number,bad) if n]
+            matched+=f"\n\n{len(bad)} of {result['pair_count']} pairs disagree with the rest"+(f": {', '.join(numbers)}" if numbers else '')+'. Check their selection, or reject them and solve again.\n'
+        (QtWidgets.QMessageBox.warning if bad else QtWidgets.QMessageBox.information)(self,'Experimental calibration',f"Used {result['pair_count']} pairs. {matched}\nNormal condition number: {cond:.1f}.\nTranslation (m): {np.round(result['translation_m'],4)}\n\nSaved experimental_extrinsics.json. Large condition numbers indicate weak pose diversity. Inspect projections and validate independently before use.")
         self.status.setText('Experimental transform solved. Turn on "Color points from camera" to inspect this pair.')

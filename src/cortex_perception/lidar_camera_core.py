@@ -214,6 +214,19 @@ def solve_plane_correspondences(camera_normals, lidar_normals, camera_distances,
     return rotation,translation
 
 
+def solve_planes_robust(camera_normals, lidar_normals, camera_distances, lidar_distances):
+    """solve_plane_correspondences reweighted so one wrong plane cannot drag the whole solution."""
+    cn,ln=np.asarray(camera_normals,float),np.asarray(lidar_normals,float);offset=np.asarray(camera_distances,float)-np.asarray(lidar_distances,float)
+    R,t=solve_plane_correspondences(cn,ln,camera_distances,lidar_distances)
+    for _ in range(100):
+        angle=np.degrees(np.arccos(np.clip(np.sum(cn*(ln@R.T),axis=1),-1,1)));miss=np.abs(cn@t-offset)
+        wr=1/np.maximum(angle/2,1);wt=1/np.maximum(miss/.01,1)*wr  # full weight within 2 degrees and 10 mm
+        u,_,vt=np.linalg.svd((cn*wr[:,None]).T@ln);R=u@np.diag([1,1,np.linalg.det(u@vt)])@vt
+        root=np.sqrt(wt);new=np.linalg.lstsq(cn*root[:,None],offset*root,rcond=None)[0];done=np.linalg.norm(new-t)<1e-6;t=new
+        if done:break
+    return R,t
+
+
 def colorize_cloud(xyz, image_bgr, rotation, translation, camera_matrix, distortion):
     """Map raw camera pixels onto LiDAR points; no occlusion or timing correction."""
     import cv2
