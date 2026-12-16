@@ -23,6 +23,14 @@ def oversized_plane(extent_m,board):
     a,b=sorted((float(extent_m[0]),float(extent_m[1])),reverse=True)
     return bool(a>PLANE_SIZE_LIMIT*long or b>PLANE_SIZE_LIMIT*short)
 
+def rectify_image(image,K,D):return cv2.undistort(image,K,D)
+
+def rectify_points(points,K,D):
+    """Pixel points in the original image, expressed in the rectified image."""
+    points=np.asarray(points,dtype=np.float32).reshape(-1,1,2)
+    if len(points)==0:return np.zeros((0,2),dtype=np.float32)
+    return cv2.undistortPoints(points,K,D,P=K).reshape(-1,2).astype(np.float32)
+
 def load_intrinsics(path):
     data=yaml.safe_load(Path(path).read_text())
     if data.get('distortion_model')!='plumb_bob':raise ValueError('Only ROS plumb_bob intrinsics are currently supported')

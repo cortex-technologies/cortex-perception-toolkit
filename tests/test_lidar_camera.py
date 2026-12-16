@@ -1,6 +1,7 @@
 import unittest
+import cv2
 import numpy as np
-from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_size, solve_reviews
+from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_size, rectify_image, rectify_points, solve_reviews
 from cortex_perception.camera_calibration import Board
 
 class LidarCameraTests(unittest.TestCase):
@@ -34,3 +35,15 @@ class PlaneSizeTests(unittest.TestCase):
     def test_extent_accepts_lists_arrays_and_returns_a_plain_bool(self):
         board=Board('checkerboard',9,6,.04,.015).to_dict()
         self.assertFalse(oversized_plane([.594,.42],board));self.assertTrue(oversized_plane(np.array([1.6,.74]),board));self.assertIsInstance(oversized_plane(np.array([1.6,.74]),board),bool)
+
+class RectifyTests(unittest.TestCase):
+    def test_points_match_the_zero_distortion_projection(self):
+        K=np.array([[320.,0,160],[0,320,120],[0,0,1.]],np.float32);D=np.array([-.15,.05,.001,-.002,0.],np.float32)
+        obj=np.array([[0,0,1],[.2,.1,2],[-.15,.08,1.5]],np.float32)
+        raw,_=cv2.projectPoints(obj,np.zeros(3),np.zeros(3),K,D);straight,_=cv2.projectPoints(obj,np.zeros(3),np.zeros(3),K,np.zeros(5))
+        np.testing.assert_allclose(rectify_points(raw.reshape(-1,2),K,D),straight.reshape(-1,2),atol=.01)
+    def test_empty_points_keep_their_shape(self):
+        out=rectify_points(np.zeros((0,2),np.float32),np.eye(3),np.zeros(5));self.assertEqual(out.shape,(0,2));self.assertEqual(out.dtype,np.float32)
+    def test_image_undistorts_with_the_same_size_and_type(self):
+        image=np.zeros((24,32,3),np.uint8);K=np.array([[40.,0,16],[0,40,12],[0,0,1.]])
+        out=rectify_image(image,K,np.zeros(5));self.assertEqual(out.shape,image.shape);self.assertEqual(out.dtype,image.dtype);np.testing.assert_array_equal(out,image)
