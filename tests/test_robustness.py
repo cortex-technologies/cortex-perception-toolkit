@@ -117,6 +117,14 @@ class BatchTwoTests(unittest.TestCase):
             panel.pose={};panel.fit={};panel.update_keep();self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Keep (K)')
             panel.selection=None;panel.update_fit();self.assertFalse(panel.fit_button.isEnabled())
             panel.selection=np.array([True,False]);panel.update_fit();self.assertTrue(panel.fit_button.isEnabled())
+    def test_reject_and_reset_are_disabled_when_the_pair_is_already_in_that_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);panel=w.lidar_camera_page;enabled=lambda:(panel.reject_button.isEnabled(),panel.reset_button.isEnabled())
+            panel.pair=None;panel.update_keep();self.assertEqual(enabled(),(False,False))
+            panel.pair=(1,2,3,4,5);panel.key='k'
+            for state,expected in (('reject',(False,True)),('keep',(True,True)),('unreviewed',(True,False))):
+                panel.reviews={'k':{'decision':state}};panel.update_keep();self.assertEqual(enabled(),expected)
+            panel.reviews={};panel.update_keep();self.assertEqual(enabled(),(True,False))
     def test_track_states_follow_decisions_in_both_panels(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None

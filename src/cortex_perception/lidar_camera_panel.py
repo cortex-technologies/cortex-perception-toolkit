@@ -23,7 +23,7 @@ MOUSE_HINT='<b>To select the board: hold Shift and drag with the left mouse butt
 
 class LidarCameraPanel(QtWidgets.QWidget):
     def __init__(self,window):
-        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0
+        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.key=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0
         outer=QtWidgets.QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
         self.dataset_label=QtWidgets.QLabel('No dataset open · browsing timeline');self.dataset_label.setObjectName('secondary')
         header,top=page_header('Camera-LiDAR calibration',window);top.addWidget(self.dataset_label);outer.addWidget(header)
@@ -122,6 +122,9 @@ class LidarCameraPanel(QtWidgets.QWidget):
         elif self.pose is None:tip='Estimate the camera board pose first.'
         else:tip='Fit the board plane first.'
         self.keep_button.setToolTip(tip)
+        state=self.reviews.get(self.key,{}).get('decision','unreviewed') if self.pair else None
+        for button,value,tip,done in ((self.reject_button,'reject','Reject (R)','Already rejected. To keep this pair, select the board, fit it and press Keep.'),(self.reset_button,'unreviewed','Mark as unreviewed (U)','Already unreviewed.')):
+            button.setEnabled(state is not None and state!=value);button.setToolTip('Load a pair first.' if state is None else done if state==value else tip)
     def update_fit(self):self.fit_button.setEnabled(self.selection is not None)
     def clear_edges(self):self.edges=None;self.edges_available=False
     def cloud_rings(self):
