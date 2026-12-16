@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import yaml
 from .camera_calibration import analyze
-from .lidar_camera_core import refine_with_edges, solve_plane_correspondences
+from .lidar_camera_core import refine_with_edges, solve_planes_robust
 
 PLANE_SIZE_LIMIT=1.75  # An A2 sheet (0.594 × 0.42 m) around a 0.40 × 0.28 m pattern is about 1.5 times; the rest is measurement slack.
 
@@ -22,6 +22,17 @@ def oversized_plane(extent_m,board):
     long,short=sorted(pattern_size(board),reverse=True)
     a,b=sorted((float(extent_m[0]),float(extent_m[1])),reverse=True)
     return bool(a>PLANE_SIZE_LIMIT*long or b>PLANE_SIZE_LIMIT*short)
+
+DISTANCE_LIMIT=.5  # Metres; the sensors share one rig, so both should see the board at a similar distance.
+
+def board_distances(camera_center,lidar_center):
+    """Board distance from each sensor, and whether they disagree too much to be the same object."""
+    camera,lidar=float(np.linalg.norm(camera_center)),float(np.linalg.norm(lidar_center))
+    return camera,lidar,abs(camera-lidar)>DISTANCE_LIMIT
+
+def disagrees(residual):
+    """True when a pair does not fit the solved transform, usually a wrong selection or a moving board."""
+    return residual['normal_error_deg']>10 or abs(residual['plane_error_m'])>.06 or abs(residual.get('side_error_m') or 0)>.06
 
 def pattern_center_x(board):
     """Board-frame x of the printed pattern centre; checkerboard origin is its first inner corner."""
@@ -73,7 +84,7 @@ def solve_reviews(reviews):
         if nc@cc<0:nc=-nc
         if nl@cl<0:nl=-nl
         cn.append(nc);ln.append(nl);dc.append(nc@cc);dl.append(nl@cl)
-    R,t=solve_plane_correspondences(cn,ln,dc,dl)
+    R,t=solve_planes_robust(cn,ln,dc,dl)
     def mids(row):
         edges=row.get('edges')
         if not isinstance(edges,dict):return []
@@ -82,11 +93,15 @@ def solve_reviews(reviews):
     def complete_row(row):
         points=row.get('plane_points_m')
         return row.get('camera_rvec') is not None and row.get('camera_tvec') is not None and bool(row.get('board')) and points is not None and len(points)>0
-    edge_rows=[row for row in rows if len(mids(row))>0]
+    def agrees(row,nc,nl):  # A wrong plane must not steer the refinement; it is still reported below.
+        miss=nc@(R@np.asarray(row['plane']['center'],float)+t-np.asarray(row['camera_center'],float))
+        return nc@(R@nl)>np.cos(np.radians(15)) and abs(miss)<.1
+    used=[row for row,nc,nl in zip(rows,cn,ln) if agrees(row,nc,nl)]
+    edge_rows=[row for row in used if len(mids(row))>0]
     kept=[x for x in reviews if x.get('decision')=='keep']
     complete=all(complete_row(row) for row in kept)
     if complete and len(edge_rows)>=3:
-        R,t=refine_with_edges(R,t,rows);method='planes_and_edges'
+        R,t=refine_with_edges(R,t,used);method='planes_and_edges'
     else:method='planes'
     sv=np.linalg.svd(np.asarray(cn),compute_uv=False); condition=float(sv[0]/sv[-1])
     residuals=[]
