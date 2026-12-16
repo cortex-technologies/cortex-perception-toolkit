@@ -13,7 +13,7 @@ from .timeline import SequenceTimeline
 from .camera_panel import CameraPanel
 from .lidar_camera_panel import LidarCameraPanel
 from .track import Track, bag_segments
-from .widgets import ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, view_column, views_splitter
+from .widgets import ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
 
 def default_topic(topics):
     """The rig's usual topic when present, otherwise the first one; blank means 'none' and is never a default."""
@@ -96,7 +96,7 @@ class Window(QtWidgets.QMainWindow):
             shortcut=QtWidgets.QShortcut(QtGui.QKeySequence(key),self.viewer);shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut);shortcut.activated.connect(fn)
         layout=QtWidgets.QVBoxLayout(viewer);layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
         header,heading=page_header('Bag viewer',self);layout.addWidget(header)
-        self.image_topic=QtWidgets.QComboBox();self.image_topic.setMinimumWidth(150);self.cloud_topic=QtWidgets.QComboBox();self.cloud_topic.setMinimumWidth(150)
+        self.image_topic=QtWidgets.QComboBox();self.image_topic.setMinimumWidth(150);self.cloud_topic=QtWidgets.QComboBox();self.cloud_topic.setMinimumWidth(150);topic_tooltip(self.image_topic);topic_tooltip(self.cloud_topic)
         self.cloud_color=QtWidgets.QComboBox();self.cloud_color.addItems(COLOR_MODES);self.cloud_color.setCurrentText('Intensity')
         self.image_topic.currentTextChanged.connect(self.topics_changed);self.cloud_topic.currentTextChanged.connect(self.topics_changed);self.cloud_color.currentTextChanged.connect(self.draw_cloud)
         self.resets=[];usual=lambda combo:default_topic([combo.itemText(i) for i in range(combo.count())])

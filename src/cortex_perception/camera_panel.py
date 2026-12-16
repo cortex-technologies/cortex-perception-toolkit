@@ -12,7 +12,7 @@ from .camera_calibration import sample_bags, save_dataset, load_dataset, calibra
 from .dataset_ui import confirm_resample
 from .timeline import IMAGE_TYPES, topics_of
 from .track import Track, state_segments
-from .widgets import BoardFields, ElidedLabel, ImageView, Inspector, caption, footer, page_header, to_qimage, view_column, views_splitter
+from .widgets import BoardFields, ElidedLabel, ImageView, Inspector, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
 
 HOLDOUT_NOTE='Every fifth kept frame is held out to check the result.'
 
@@ -41,7 +41,7 @@ class CameraPanel(QtWidgets.QWidget):
         self.count=QtWidgets.QLabel('No dataset open');self.count.setObjectName('secondary')
         header,top=page_header('Camera calibration',window);top.addWidget(self.count);layout.addWidget(header)
         self.boards=BoardFields(self); self.kind=self.boards.kind; self.cols=self.boards.cols; self.rows=self.boards.rows; self.square=self.boards.square; self.marker=self.boards.marker; self.dictionary=self.boards.dictionary
-        self.topic=QtWidgets.QComboBox()
+        self.topic=QtWidgets.QComboBox();topic_tooltip(self.topic)
         self.rate=QtWidgets.QDoubleSpinBox(); self.rate.setRange(.01,30); self.rate.setValue(2); self.rate.setSuffix(' Hz')
         self.prepare=QtWidgets.QPushButton('Sample bags'); self.prepare.clicked.connect(self.start_sampling)
         self.open=QtWidgets.QPushButton('Open dataset');self.open.clicked.connect(self.open_dataset)
