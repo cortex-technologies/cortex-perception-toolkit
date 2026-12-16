@@ -31,9 +31,12 @@ def view_column(head,view):
 class ElidedLabel(QtWidgets.QLabel):
     """One line that shortens with an ellipsis instead of being cut off or widening the window."""
     def __init__(self,text=''):
-        super().__init__(text);self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Preferred)
+        super().__init__(text);self.color=None;self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Preferred)
+    def set_color(self,color):
+        """Override the palette color for this label; None returns to the shared style."""
+        self.color=color;self.update()
     def paintEvent(self,event):
-        painter=QtGui.QPainter(self);area=self.contentsRect();painter.drawText(area,QtCore.Qt.AlignVCenter|QtCore.Qt.AlignLeft,self.fontMetrics().elidedText(self.text(),QtCore.Qt.ElideRight,area.width()))
+        painter=QtGui.QPainter(self);painter.setPen(QtGui.QColor(self.color) if self.color else self.palette().color(self.foregroundRole()));area=self.contentsRect();painter.drawText(area,QtCore.Qt.AlignVCenter|QtCore.Qt.AlignLeft,self.fontMetrics().elidedText(self.text(),QtCore.Qt.ElideRight,area.width()))
 
 def caption(text):
     label=ElidedLabel(text);label.setObjectName('secondary');label.setFixedHeight(36);label.setContentsMargins(12,0,12,0);label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);return label

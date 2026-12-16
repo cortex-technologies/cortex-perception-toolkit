@@ -7,7 +7,7 @@ CANVAS='#0f1012';WINDOW='#1a1b1d';PANEL='#212225';RAISED='#2b2c30';HOVER='#36373
 HAIRLINE='#323338';CONTROL_EDGE='#44464c'
 TEXT='#ececed';SECONDARY='#a9aab0';MUTED='#8b8c93';DISABLED='#5f6066'
 ACCENT='#3d63b3';ACCENT_HOVER='#4a73c9';ACCENT_INK='#8fb0f0'  # Cortex blue, from the logo
-KEEP='#4cc38a';REJECT='#e5686c'
+KEEP='#4cc38a';REJECT='#e5686c';WARNING='#e0a84a'  # Amber, above 4.5:1 on the caption background
 STATE_COLORS={'keep':KEEP,'reject':REJECT,'unreviewed':'#55575f'}
 
 def icon(name,color=SECONDARY,size=18):
