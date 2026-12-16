@@ -38,6 +38,10 @@ class ElidedLabel(QtWidgets.QLabel):
 def caption(text):
     label=ElidedLabel(text);label.setObjectName('secondary');label.setFixedHeight(36);label.setContentsMargins(12,0,12,0);label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);return label
 
+def topic_tooltip(combo):
+    """Keep a topic combo's tooltip equal to its current text, since long names are clipped."""
+    combo.currentTextChanged.connect(lambda text:combo.setToolTip(text));combo.setToolTip(combo.currentText());return combo
+
 class ResetButton(QtWidgets.QToolButton):
     """Sits beside an input and appears only while its value differs from the default.
 

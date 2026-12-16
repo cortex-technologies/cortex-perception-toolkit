@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PyQt5 import QtCore,QtGui,QtWidgets
 from cortex_perception.app import Window
+from cortex_perception.lidar_camera_panel import MOUSE_HINT
 from cortex_perception.project import Project,create_project_scaffold,load_project,save_project
 from cortex_perception.timeline import BagInfo,SequenceTimeline
 
@@ -187,3 +188,80 @@ class PanelBugTests(unittest.TestCase):
             panel.intrinsics=('K','D',(640,480));panel.update_rgb();self.assertFalse(panel.rgb.isEnabled())
             panel.result={'rotation':None};panel.update_rgb();self.assertTrue(panel.rgb.isEnabled());self.assertEqual(panel.rgb.toolTip(),'')
             panel.result=None;panel.update_rgb();self.assertFalse(panel.rgb.isEnabled())
+
+class BatchThreeTests(unittest.TestCase):
+    def exercise_resets(self,inspector,boards=None):
+        board_widgets=() if boards is None else (boards.kind,boards.cols,boards.rows,boards.square,boards.marker,boards.dictionary)
+        tested=0
+        for reset in inspector.resets:
+            widget=reset.widget
+            if not widget.isEnabled() and any(widget is item for item in board_widgets):boards.kind.setCurrentText('charuco')
+            if not widget.isEnabled():continue
+            default=reset.default_value()
+            if default is None:continue
+            if reset.is_combo:
+                alternative=next((widget.itemText(i) for i in range(widget.count()) if widget.itemText(i)!=default),None)
+                if alternative is None:continue
+                widget.setCurrentText(alternative)
+            else:
+                candidate=default+widget.singleStep()
+                if candidate>widget.maximum():candidate=default-widget.singleStep()
+                widget.setValue(candidate)
+            self.assertFalse(reset.isHidden(),f'{type(widget).__name__} reset did not appear')
+            reset.click()
+            if reset.is_combo:self.assertEqual(widget.currentText(),default)
+            else:self.assertAlmostEqual(widget.value(),default)
+            self.assertTrue(reset.isHidden(),f'{type(widget).__name__} reset stayed visible')
+            tested+=1
+        return tested
+    def test_every_inspector_setting_has_a_working_reset(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);w.schedule=lambda:None
+            w.project=Project('P');w.project.image_topic='/camera';w.project.cloud_topic='/cloud'
+            camera,lidar=w.camera_page,w.lidar_camera_page
+            camera.topic.addItems(['/other','/camera'])
+            lidar.camera.addItems(['/other','/camera']);lidar.cloud.addItems(['/other','/cloud'])
+            for inspector,boards in ((camera.inspector,camera.boards),(lidar.inspector,lidar.boards)):
+                self.assertEqual(self.exercise_resets(inspector,boards),len(inspector.resets))
+    def test_viewer_settings_have_a_working_reset(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);w.schedule=lambda:None;w.project=Project('P')
+            w.image_topic.addItems(['/other','/image_raw/compressed']);w.cloud_topic.addItems(['/other','/hesai/pandar'])
+            self.assertEqual(self.exercise_resets(w),len(w.resets))
+    def test_mouse_hint_stays_visible_during_selection(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);w.show();w.show_lidar_camera_calibration();app.processEvents()
+            panel=w.lidar_camera_page
+            self.assertTrue(panel.hint.isVisible());self.assertIn('Shift',panel.hint.text());self.assertIn('left mouse button',panel.hint.text())
+            panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32)
+            panel.selection=np.array([True,False]);panel.draw_cloud()
+            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),MOUSE_HINT)
+            panel.clear_selection()
+            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),MOUSE_HINT)
+    def test_clear_intrinsics_resets_state_and_keeps_reviews(self):
+        import numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            panel=w.lidar_camera_page;w.project=Project('P');w.project_path=root/'p.cortex.json'
+            folder=root/'lidar_camera_calibration';folder.mkdir();review=folder/'reviews.json';saved=b'{"version":1,"pairs":{"a":{"decision":"keep"}}}\n';review.write_bytes(saved)
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+            panel.pair=(im,pc,np.zeros((20,20,3),np.uint8),'/camera','/cloud');panel.key='a';panel.reviews={'a':{'decision':'keep'}};panel.review_path=review
+            panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32);panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.pose={};panel.update_keep();self.assertTrue(panel.keep_button.isEnabled())
+            panel.intrinsics=('K','D',(20,20));panel.intrinsics_path=str(root/'cam.yaml');panel.intrinsics_hash='h';panel.rgb.setChecked(True);panel.result={'rotation':None};panel.intrinsic_label.setText('cam.yaml');panel.intrinsic_label.setToolTip(str(root/'cam.yaml'));panel.sync_intrinsics();self.assertFalse(panel.intrinsic_reset.isHidden())
+            panel.worker=SimpleNamespace(isRunning=lambda:True);panel.sync_intrinsics();self.assertTrue(panel.intrinsic_reset.isHidden());panel.worker=None;panel.sync_intrinsics();self.assertFalse(panel.intrinsic_reset.isHidden())
+            panel.clear_intrinsics()
+            for name in ('intrinsics','intrinsics_path','intrinsics_hash','pose','result'):self.assertIsNone(getattr(panel,name))
+            self.assertFalse(panel.rgb.isChecked());self.assertFalse(panel.rgb.isEnabled());self.assertEqual(panel.intrinsic_label.text(),'No intrinsics selected');self.assertEqual(panel.intrinsic_label.toolTip(),'')
+            self.assertTrue(panel.intrinsic_reset.isHidden());self.assertFalse(panel.keep_button.isEnabled());self.assertEqual(review.read_bytes(),saved)
+            panel.intrinsics=('K','D',(20,20));panel.intrinsic_label.setText('cam.yaml');panel.reset()
+            self.assertIsNone(panel.intrinsics);self.assertEqual(panel.intrinsic_label.text(),'No intrinsics selected');self.assertEqual(review.read_bytes(),saved)
+    def test_topic_tooltips_follow_the_selected_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close)
+            for combo in (w.image_topic,w.cloud_topic,w.camera_page.topic,w.lidar_camera_page.camera,w.lidar_camera_page.cloud):
+                combo.addItems(['/a','/a_really_long_topic_name'])
+                combo.setCurrentText('/a_really_long_topic_name');self.assertEqual(combo.toolTip(),'/a_really_long_topic_name')
+                combo.setCurrentText('/a');self.assertEqual(combo.toolTip(),'/a')
+                combo.clear();self.assertEqual(combo.toolTip(),'')
