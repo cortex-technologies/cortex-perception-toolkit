@@ -110,6 +110,93 @@ def restore_plane(plane, point_count):
             'rms_m':plane['rms_m'], 'extent_m':np.asarray(plane['extent_m']), 'inliers':inliers}
 
 
+def board_edges(xyz, rings, inliers, normal, center, sheet_width_m, plane_tol=.03, gap=.03, width_tol=.035):
+    """Find chords across the sheet plane per LiDAR ring and return their endpoints and midpoints."""
+    empty={'left':np.empty((0,3)),'right':np.empty((0,3)),'midpoints':np.empty((0,3)),'indices':np.empty(0,dtype=int)}
+    xyz=np.asarray(xyz,dtype=float);center=np.asarray(center,dtype=float);normal=np.asarray(normal,dtype=float)
+    if rings is None: return empty
+    rings=np.asarray(rings)
+    if len(rings)!=len(xyz): raise ValueError('Ring labels must align with XYZ')
+    inliers=np.asarray(inliers,dtype=bool)
+    if len(inliers)!=len(xyz): raise ValueError('Inliers must align with XYZ')
+    width=float(sheet_width_m)
+    near=np.linalg.norm(xyz-center,axis=1)<1.2*width
+    on=near&(np.abs((xyz-center)@normal)<plane_tol)
+    left=[];right=[];midpoints=[];indices=[]
+    for k in np.unique(rings[inliers]):
+        i=np.flatnonzero(on&(rings==k))
+        if len(i)<20: continue
+        az=np.unwrap(np.arctan2(xyz[i,1],xyz[i,0]));i=i[np.argsort(az)];p=xyz[i]
+        breaks=np.flatnonzero(np.linalg.norm(np.diff(p,axis=0),axis=1)>gap)
+        segments=np.split(np.arange(len(i)),breaks+1)
+        run=max(segments,key=lambda q:inliers[i[q]].sum())
+        if inliers[i[run]].sum()<15: continue
+        a,b=p[run[0]],p[run[-1]]
+        if abs(np.linalg.norm(b-a)-width)<width_tol:
+            left.append(a);right.append(b);midpoints.append((a+b)/2);indices+=[i[run[0]],i[run[-1]]]
+    if not left: return empty
+    return {'left':np.asarray(left,dtype=float).reshape(-1,3),'right':np.asarray(right,dtype=float).reshape(-1,3),'midpoints':np.asarray(midpoints,dtype=float).reshape(-1,3),'indices':np.asarray(indices,dtype=int)}
+
+
+def _board_center_x(board):
+    data=board.to_dict() if hasattr(board,'to_dict') else board
+    return float((data['columns']-(1 if data['kind']=='checkerboard' else 0))*data['square_m']/2)
+
+
+def _least_squares(fun,x0):
+    x=np.asarray(x0,dtype=float).copy();lam=1e-3
+    def cost(r): return float(np.sum(2*(np.sqrt(1+r*r)-1)))
+    r=fun(x);c=cost(r)
+    for _ in range(60):
+        J=np.column_stack([(fun(x+d)-fun(x-d))/2e-6 for d in np.eye(len(x))*1e-6])
+        w=1/np.sqrt(1+r*r);H=J.T@(J*w[:,None]);g=J.T@(w*r);improved=False
+        for _ in range(10):
+            dx=np.linalg.solve(H+lam*np.diag(np.diag(H)),-g);rn=fun(x+dx);cn=cost(rn)
+            if cn<c:
+                x=x+dx;r=rn;done=c-cn<1e-10*c;c=cn;lam/=5;improved=True;break
+            lam*=5
+        if not improved or done: break
+    return x
+
+
+def refine_with_edges(R, t, rows):
+    """Refine a plane-only LiDAR-to-camera pose with board-plane points and sheet-edge midpoints."""
+    import cv2
+    R=np.asarray(R,dtype=float);t=np.asarray(t,dtype=float).reshape(-1)
+    if R.shape!=(3,3) or t.shape!=(3,) or not np.isfinite(R).all() or not np.isfinite(t).all(): raise ValueError('Rotation and translation must be finite')
+    if not rows: raise ValueError('At least one observation is required')
+    prepared=[]
+    for row in rows:
+        try:
+            rvec=np.asarray(row['camera_rvec'],dtype=float).reshape(-1);tvec=np.asarray(row['camera_tvec'],dtype=float).reshape(-1)
+            board=row['board'];pts=np.asarray(row['plane_points_m'],dtype=float).reshape(-1,3)
+            edges=row.get('edges') or {}
+            if not isinstance(edges,dict):raise ValueError('Rows need a camera pose, board, plane points and edges')
+            mids=np.asarray(edges.get('midpoints',[]),dtype=float).reshape(-1,3)
+            for key in ('left','right'):
+                value=edges.get(key)
+                if value is not None and len(value):
+                    array=np.asarray(value,dtype=float).reshape(-1,3)
+                    if not np.isfinite(array).all():raise ValueError('Edge points must be finite')
+            Rb=cv2.Rodrigues(rvec)[0];cx=_board_center_x(board)
+        except (KeyError,TypeError,AttributeError,ValueError): raise ValueError('Rows need a camera pose, board, plane points and edges')
+        if rvec.shape!=(3,) or tvec.shape!=(3,) or not np.isfinite(rvec).all() or not np.isfinite(tvec).all(): raise ValueError('Camera pose must be finite')
+        if not np.isfinite(cx): raise ValueError('Board dimensions must be finite')
+        if not len(pts) or not np.isfinite(pts).all(): raise ValueError('Plane points must be finite')
+        if not np.isfinite(mids).all(): raise ValueError('Edge midpoints must be finite')
+        prepared.append((pts,Rb,tvec,cx,mids))
+    def residual(x):
+        Rc=cv2.Rodrigues(x[:3])[0]@R;tc=x[3:];out=[]
+        for pts,Rb,tv,cx,mids in prepared:
+            z=((Rc@pts.T).T+tc-tv)@Rb
+            out.append(z[:,2]/.01/np.sqrt(len(z))*3)
+            if len(mids):
+                q=((Rc@mids.T).T+tc-tv)@Rb;u=q[:,0]-cx;out.append(u/.006/np.sqrt(len(u))*3)
+        return np.concatenate(out)
+    x=_least_squares(residual,np.r_[np.zeros(3),t])
+    return cv2.Rodrigues(x[:3])[0]@R,x[3:]
+
+
 def solve_plane_correspondences(camera_normals, lidar_normals, camera_distances, lidar_distances):
     """Experimental equally weighted solution p_camera = R @ p_lidar + t.
 

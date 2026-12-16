@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 from . import theme
-from .bags import read_window, decode_image, decode_cloud
+from .bags import decode_rings, read_window, decode_image, decode_cloud
 from .camera_panel import Work
 from .cloud_view import COLOR_MODES, PLANE, SELECTED, CloudView, display_colors
 from .timeline import CLOUD_TYPES, IMAGE_TYPES, topics_of
@@ -16,14 +16,14 @@ from .widgets import BoardFields, ElidedLabel, ImageView, Inspector, caption, fo
 from .lidar_camera import camera_board_pose, load_intrinsics, oversized_plane, pattern_size, rectify_image, rectify_points, save_json, solve_reviews
 from .dataset_ui import confirm_resample
 from .lidar_camera_dataset import sample_pairs, load_pairs
-from .lidar_camera_core import fit_plane, screen_rectangle_mask, serialize_plane, restore_plane, colorize_cloud
+from .lidar_camera_core import board_edges, fit_plane, screen_rectangle_mask, serialize_plane, restore_plane, colorize_cloud
 
-SELECT_HINT='Point cloud · nothing selected'
+SELECT_HINT='Point cloud · nothing selected';EDGE_COLOR=(.95,.82,.25,1.)
 MOUSE_HINT='<b>To select the board: hold Shift and drag with the left mouse button.</b> Repeat to refine.<br>Left-drag rotates · middle-drag pans · scroll zooms · double-click resets'
 
 class LidarCameraPanel(QtWidgets.QWidget):
     def __init__(self,window):
-        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0
+        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0
         outer=QtWidgets.QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
         self.dataset_label=QtWidgets.QLabel('No dataset open · browsing timeline');self.dataset_label.setObjectName('secondary')
         header,top=page_header('Camera-LiDAR calibration',window);top.addWidget(self.dataset_label);outer.addWidget(header)
@@ -48,7 +48,9 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.intrinsic_label=QtWidgets.QLabel('No intrinsics selected');self.intrinsic_label.setObjectName('muted');self.intrinsic_label.setWordWrap(True)
         self.rectify=QtWidgets.QCheckBox('Rectify image');self.rectify.setChecked(True);self.rectify.toggled.connect(self.rectify_changed)
         self.threshold=QtWidgets.QDoubleSpinBox();self.threshold.setRange(.001,.2);self.threshold.setDecimals(3);self.threshold.setValue(.025);self.threshold.setSingleStep(.005);self.threshold.setSuffix(' m')
-        self.threshold.setToolTip('How far a point may lie from the fitted board plane');self.solve_button=QtWidgets.QPushButton('Solve kept pairs');self.solve_button.setObjectName('primary');self.solve_button.clicked.connect(self.solve)
+        self.threshold.setToolTip('How far a point may lie from the fitted board plane')
+        self.sheet_width=QtWidgets.QDoubleSpinBox();self.sheet_width.setRange(0,3);self.sheet_width.setDecimals(3);self.sheet_width.setSingleStep(.005);self.sheet_width.setValue(.594);self.sheet_width.setSuffix(' m');self.sheet_width.setToolTip('Full width of the printed sheet or panel, along the pattern columns. The pattern must be centered on it. Set 0 to ignore the edges.')
+        self.sheet_width.valueChanged.connect(self.sheet_width_changed);self.solve_button=QtWidgets.QPushButton('Solve kept pairs');self.solve_button.setObjectName('primary');self.solve_button.clicked.connect(self.solve)
         self.kept_label=QtWidgets.QLabel('0 of at least 3 pairs kept');self.kept_label.setObjectName('secondary');self.kept_label.setWordWrap(True)
         self.rgb=QtWidgets.QCheckBox('Color points from camera');self.rgb.toggled.connect(self.draw_cloud)
         self.cloud_mode=QtWidgets.QComboBox();self.cloud_mode.addItems(COLOR_MODES);self.cloud_mode.setCurrentText('Gray');self.cloud_mode.currentTextChanged.connect(self.draw_cloud)
@@ -61,6 +63,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         for (label,widget),default in zip(self.boards.fields(),self.boards.defaults()):inspector.field(label,widget,default)
         self.boards.changed.connect(inspector.sync_resets)
         inspector.field('Plane fit',self.threshold,.025)
+        inspector.field('Sheet width',self.sheet_width,.594)
         inspector.section('Camera intrinsics');inspector.row(self.intrinsic_button,self.intrinsic_reset);inspector.add(self.intrinsic_label);inspector.add(self.rectify)
         inspector.section('Transform');inspector.add(self.solve_button);inspector.add(self.kept_label);inspector.add(self.rgb);inspector.field('Color',self.cloud_mode,'Gray');inspector.field('Reviewed',self.saved)
         inspector.finish();body.addWidget(inspector)
@@ -120,11 +123,38 @@ class LidarCameraPanel(QtWidgets.QWidget):
         else:tip='Fit the board plane first.'
         self.keep_button.setToolTip(tip)
     def update_fit(self):self.fit_button.setEnabled(self.selection is not None)
+    def clear_edges(self):self.edges=None;self.edges_available=False
+    def cloud_rings(self):
+        if not self.pair:return None
+        try:return decode_rings(self.pair[1].message)
+        except (AttributeError,ValueError):return None
+    def update_edges(self):
+        if self.fit is None or self.xyz is None or self.sheet_width.value()<=0 or 'normal' not in self.fit or 'center' not in self.fit:
+            self.clear_edges();return
+        rings=self.cloud_rings()
+        if rings is None or len(rings)!=len(self.xyz):
+            self.clear_edges();return
+        try:self.edges=board_edges(self.xyz,rings,self.fit['inliers'],self.fit['normal'],self.fit['center'],self.sheet_width.value())
+        except ValueError:self.edges={'left':np.empty((0,3)),'right':np.empty((0,3)),'midpoints':np.empty((0,3)),'indices':np.empty(0,dtype=int)}
+        self.edges_available=True
+    def sheet_width_changed(self,*_):
+        if self.fit is None:return
+        self.update_edges()
+        if self.xyz is not None:self.draw_cloud()
+        else:self.update_metrics()
     def update_metrics(self):
         if self.fit is not None:
             board=self.board();pattern=pattern_size(board);large=oversized_plane(self.fit['extent_m'],board)
-            text=f"Plane {self.fit['inliers'].sum():,} points, {self.fit['rms_m']*1000:.1f} mm error, {self.fit['extent_m'][0]:.2f} × {self.fit['extent_m'][1]:.2f} m"
-            self.metrics.set_color(theme.WARNING if large else None);self.metrics.setToolTip(f'The pattern is {pattern[0]:.2f} × {pattern[1]:.2f} m. Select only the board and fit again.' if large else '')
+            text=f"Plane {self.fit['extent_m'][0]:.2f} × {self.fit['extent_m'][1]:.2f} m, {self.fit['rms_m']*1000:.1f} mm error"
+            tooltip=f'The pattern is {pattern[0]:.2f} × {pattern[1]:.2f} m. Select only the board and fit again.' if large else ''
+            if self.edges_available:
+                count=len(self.edges['midpoints']) if self.edges is not None else 0
+                if count:text+=f' · edges on {count} rows'
+                else:
+                    text+=' · no edges found';edge_tip='The sheet edges were not found. Check the sheet width, or keep the pair for its plane only.'
+                    tooltip=(tooltip+'\n' if tooltip else '')+edge_tip
+            text+=f" · {self.fit['inliers'].sum():,} points"
+            self.metrics.set_color(theme.WARNING if large else None);self.metrics.setToolTip(tooltip)
             self.metrics.setText(('Larger than the board · ' if large else '')+text)
         elif self.selection is not None:
             self.metrics.set_color(None);self.metrics.setToolTip('');self.metrics.setText(f'{int(self.selection.sum()):,} points selected')
@@ -151,7 +181,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.cursor=max(0,min(self.window.timeline.end_ns,self.window.cursor));self.update_time();self.load_reviews();self.update_transport();self.refresh_track();self.update_keep()
         if lost:self.status.setText('The dataset recording is no longer in this project. Switched to the timeline.')
     def reset(self):
-        self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.caption.setText('Camera');self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([])
+        self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.clear_edges();self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.caption.setText('Camera');self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([])
     def start_sampling(self):
         if not self.window.ensure_project():return
         timeline=self.window.timeline
@@ -190,13 +220,13 @@ class LidarCameraPanel(QtWidgets.QWidget):
         missing={p['sample_source'] for p in manifest['pairs']} - available
         if missing:raise ValueError('Add the dataset recordings to this project first: '+', '.join(sorted(missing)))
         if self.camera.findText(manifest['camera_topic'])<0 or self.cloud.findText(manifest['cloud_topic'])<0:raise ValueError('Dataset topics are unavailable in the project recordings')
-        self.dataset_dir=Path(directory);self.dataset=manifest;self.dataset_index=0;self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera');self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb()
+        self.dataset_dir=Path(directory);self.dataset=manifest;self.dataset_index=0;self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera');self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb()
         self.camera.setCurrentText(manifest['camera_topic']);self.cloud.setCurrentText(manifest['cloud_topic']);self.skew.setValue(manifest['max_skew_ns']/1e6);self.dataset_label.setText(f"Dataset: {self.dataset_dir.name} · {len(manifest['pairs'])} pairs")
         self.load_reviews();self.update_transport();self.refresh_track();self.update_keep();self.camera.setEnabled(False);self.cloud.setEnabled(False);self.skew.setEnabled(False)
         if self.busy():self.worker.finished.connect(lambda:QtCore.QTimer.singleShot(0,lambda:self.open_dataset_pair(0)))
         else:self.open_dataset_pair(0)
     def manual_mode(self):
-        self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera');self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb();self.load_reviews();self.update_transport();self.update_time();self.refresh_track();self.update_keep()
+        self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera');self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb();self.load_reviews();self.update_transport();self.update_time();self.refresh_track();self.update_keep()
     def open_dataset_pair(self,index):
         if not self.dataset:return
         self.dataset_index=max(0,min(len(self.dataset['pairs'])-1,index));entry=self.dataset['pairs'][self.dataset_index]
@@ -284,7 +314,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         raw=json.dumps([im.source,im.record_ns,pc.source,pc.record_ns,camera,cloud],separators=(',',':'))
         return hashlib.sha256(raw.encode()).hexdigest()[:20]
     def loaded(self,data):
-        im,pc,image,cloud,camera,topic=data;self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.pose=None;self._rectified=None;self._rectified_for=None
+        im,pc,image,cloud,camera,topic=data;self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.clear_edges();self.pose=None;self._rectified=None;self._rectified_for=None
         self.image.set_message('No matched image');self.caption.setText('Camera');self.view.clear_cloud();self.update_metrics();self.update_fit();self.update_keep()
         if im is None or pc is None or image is None or cloud is None:self.status.setText('No pair within the selected header skew at this position. Try another time or increase the limit; missing headers cannot be paired.');return
         if self.dataset:
@@ -299,7 +329,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         if entry.get('plane'):
             try:self.fit=restore_plane(entry['plane'],len(self.xyz))
             except (ValueError,KeyError):self.fit=None
-        self.update_fit();self.analyze_camera();self.draw_cloud();self.refresh_track()
+        self.update_edges();self.update_fit();self.analyze_camera();self.draw_cloud();self.refresh_track()
     def analyze_camera(self):
         if not self.pair:return
         im,pc,image,_,_=self.pair;display,Ddisplay=self.display_image();rectified=display is not image;draw=display.copy();self.pose=None;reason='load intrinsics to find the board';detail=''
@@ -328,13 +358,13 @@ class LidarCameraPanel(QtWidgets.QWidget):
         selected=screen_rectangle_mask(self.xyz,matrix,(w,h),(rect.left(),rect.top(),rect.right(),rect.bottom()))
         if self.selection is not None:selected &= self.selection
         if not selected.any():QtWidgets.QMessageBox.warning(self,'No points selected','Rotate the cloud or clear the selection and try again.');return
-        self.selection=selected;self.fit=None;self.update_fit();self.draw_cloud();self.update_keep()
+        self.selection=selected;self.fit=None;self.clear_edges();self.update_fit();self.draw_cloud();self.update_keep()
     def clear_selection(self):
-        self.selection=None;self.fit=None;self.update_fit();self.draw_cloud();self.update_keep()
+        self.selection=None;self.fit=None;self.clear_edges();self.update_fit();self.draw_cloud();self.update_keep()
     def fit_selected(self):
         if self.xyz is None or self.selection is None:QtWidgets.QMessageBox.warning(self,'Select the board','Shift-drag around board points first.');return
         try:
-            result=fit_plane(self.xyz[self.selection],self.threshold.value());full=np.zeros(len(self.xyz),bool);full[np.flatnonzero(self.selection)[result['inliers']]]=True;result['inliers']=full;self.fit=result;self.draw_cloud();self.update_keep()
+            result=fit_plane(self.xyz[self.selection],self.threshold.value());full=np.zeros(len(self.xyz),bool);full[np.flatnonzero(self.selection)[result['inliers']]]=True;result['inliers']=full;self.fit=result;self.update_edges();self.draw_cloud();self.update_keep()
         except ValueError as e:QtWidgets.QMessageBox.warning(self,'Plane fit failed',str(e))
     def draw_cloud(self):
         if self.xyz is None:return
@@ -345,6 +375,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         colors=np.asarray(colors).copy()
         if self.selection is not None:colors[self.selection]=SELECTED
         if self.fit is not None:colors[self.fit['inliers']]=PLANE
+        if self.edges is not None:colors[self.edges['indices']]=EDGE_COLOR
         self.view.set_cloud(self.xyz,colors)
         self.update_metrics()
     def update_kept(self):
@@ -368,7 +399,13 @@ class LidarCameraPanel(QtWidgets.QWidget):
                 pattern=pattern_size(board)
                 if QtWidgets.QMessageBox.question(self,'Plane larger than the board',f'The fitted plane is {extent[0]:.2f} × {extent[1]:.2f} m, larger than the {pattern[0]:.2f} × {pattern[1]:.2f} m pattern. A wall or other background would spoil the calibration.\n\nKeep it anyway?',QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No,QtWidgets.QMessageBox.No)!=QtWidgets.QMessageBox.Yes:return
         im,pc,_,camera,cloud=self.pair
-        entry={'id':self.key,'decision':value,'source':im.source,'image_record_ns':im.record_ns,'lidar_record_ns':pc.record_ns,'image_header_ns':im.header_ns,'lidar_header_ns':pc.header_ns,'camera_topic':camera,'cloud_topic':cloud,'intrinsics_path':self.intrinsics_path,'intrinsics_sha256':self.intrinsics_hash,'board':self.board().to_dict(),'selection_indices':None if self.selection is None else np.flatnonzero(self.selection).tolist(),'plane':serialize_plane(self.fit) if self.fit is not None else None}
+        plane_points=None
+        if self.fit is not None and self.xyz is not None:
+            indices=np.flatnonzero(self.fit['inliers']);n=len(indices)
+            if n>200:indices=indices[np.linspace(0,n-1,200).round().astype(int)]
+            plane_points=np.asarray(self.xyz[indices],dtype=float).tolist()
+        edges={key:np.asarray(self.edges[key],dtype=float).reshape(-1,3).tolist() for key in ('left','right','midpoints')} if self.edges is not None else {'left':[],'right':[],'midpoints':[]}
+        entry={'id':self.key,'decision':value,'source':im.source,'image_record_ns':im.record_ns,'lidar_record_ns':pc.record_ns,'image_header_ns':im.header_ns,'lidar_header_ns':pc.header_ns,'camera_topic':camera,'cloud_topic':cloud,'intrinsics_path':self.intrinsics_path,'intrinsics_sha256':self.intrinsics_hash,'board':self.board().to_dict(),'selection_indices':None if self.selection is None else np.flatnonzero(self.selection).tolist(),'plane':serialize_plane(self.fit) if self.fit is not None else None,'plane_points_m':plane_points,'sheet_width_m':float(self.sheet_width.value()),'edges':edges,'camera_rvec':self.pose.get('rvec') if self.pose else None,'camera_tvec':self.pose.get('tvec') if self.pose else None}
         if self.pose:entry.update(camera_normal=self.pose['camera_normal'],camera_center=self.pose['camera_center'],reprojection_rms_px=self.pose['reprojection_rms_px'])
         self.reviews[self.key]=entry
         try:save_json(self.review_path,{'version':1,'pairs':self.reviews})
@@ -378,6 +415,8 @@ class LidarCameraPanel(QtWidgets.QWidget):
         if not self.reviews:QtWidgets.QMessageBox.warning(self,'No observations','Keep multiple varied board observations first.');return
         rows=[x for x in self.reviews.values() if x.get('decision')=='keep']
         if len({json.dumps([x.get('intrinsics_sha256'),x.get('board'),x.get('camera_topic'),x.get('cloud_topic')],sort_keys=True) for x in rows})>1:QtWidgets.QMessageBox.warning(self,'Incompatible observations','Use the same intrinsics, target and topics for all kept pairs.');return
+        widths={round(float(x['sheet_width_m']),6) for x in rows if isinstance(x.get('sheet_width_m'),(int,float)) and x['sheet_width_m']>0}
+        if len(widths)>1:QtWidgets.QMessageBox.warning(self,'Incompatible observations','Use the same sheet width for all kept pairs.');return
         try:current_hash=hashlib.sha256(Path(self.intrinsics_path).read_bytes()).hexdigest() if self.intrinsics_path else None
         except OSError as e:QtWidgets.QMessageBox.warning(self,'Intrinsics unavailable',str(e));return
         if not current_hash or current_hash!=self.intrinsics_hash or any(x.get('intrinsics_sha256') != current_hash for x in rows):QtWidgets.QMessageBox.warning(self,'Camera intrinsics differ','Reload the same intrinsics file used for the kept observations.');return
@@ -397,5 +436,11 @@ class LidarCameraPanel(QtWidgets.QWidget):
         try:
             result=solve_reviews(rows);result['intrinsics_path']=self.intrinsics_path;result['intrinsics_sha256']=hashlib.sha256(Path(self.intrinsics_path).read_bytes()).hexdigest();save_json(self.review_path.parent/'experimental_extrinsics.json',result);self.result=result
         except (ValueError,OSError,np.linalg.LinAlgError) as e:QtWidgets.QMessageBox.warning(self,'Cannot solve',str(e));return
-        self.update_rgb();cond=result['normal_condition_number'];QtWidgets.QMessageBox.information(self,'Experimental calibration',f"Used {result['pair_count']} pairs. Normal condition number: {cond:.1f}.\nTranslation (m): {np.round(result['translation_m'],4)}\n\nSaved experimental_extrinsics.json. Large condition numbers indicate weak pose diversity. Inspect projections and validate independently before use.")
+        self.update_rgb();cond=result['normal_condition_number']
+        if result.get('method')=='planes_and_edges':
+            errors=[abs(item['side_error_m']) for item in result['residuals'] if item.get('side_error_m') is not None]
+            median=f'{np.median(errors)*1000:.1f} mm' if errors else 'not available'
+            matched=f"Matched board planes and side edges (edges from {result['edge_pair_count']} of {result['pair_count']} pairs). Median absolute sideways error: {median}."
+        else:matched='Matched board planes only. Sideways position may be weak.'
+        QtWidgets.QMessageBox.information(self,'Experimental calibration',f"Used {result['pair_count']} pairs. {matched}\nNormal condition number: {cond:.1f}.\nTranslation (m): {np.round(result['translation_m'],4)}\n\nSaved experimental_extrinsics.json. Large condition numbers indicate weak pose diversity. Inspect projections and validate independently before use.")
         self.status.setText('Experimental transform solved. Turn on "Color points from camera" to inspect this pair.')

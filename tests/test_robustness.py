@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PyQt5 import QtCore,QtGui,QtWidgets
 from cortex_perception.app import Window
-from cortex_perception.lidar_camera_panel import MOUSE_HINT,SELECT_HINT
+from cortex_perception.lidar_camera_panel import EDGE_COLOR, MOUSE_HINT,SELECT_HINT
 from cortex_perception.project import Project,create_project_scaffold,load_project,save_project
 from cortex_perception.timeline import BagInfo,SequenceTimeline
 
@@ -402,3 +402,110 @@ class BatchFiveTests(unittest.TestCase):
                 panel.draw_cloud();self.assertIsNot(colorize.call_args.args[1],panel.pair[2]);np.testing.assert_array_equal(colorize.call_args.args[5],np.zeros(5))
                 panel.rectify.blockSignals(True);panel.rectify.setChecked(False);panel.rectify.blockSignals(False);panel.draw_cloud()
                 self.assertIs(colorize.call_args.args[1],panel.pair[2]);np.testing.assert_array_equal(colorize.call_args.args[5],D)
+
+class BatchSixTests(unittest.TestCase):
+    def ring_message(self,xyz,rings):
+        import numpy as np
+        from types import SimpleNamespace
+        dtype=np.dtype({'names':['x','y','z','ring'],'formats':['<f4','<f4','<f4','u1'],'offsets':[0,4,8,12],'itemsize':16})
+        raw=np.zeros(len(xyz),dtype=dtype);raw['x']=xyz[:,0];raw['y']=xyz[:,1];raw['z']=xyz[:,2];raw['ring']=rings
+        fields=[SimpleNamespace(name=name,offset=offset,datatype=datatype,count=1) for name,offset,datatype in [('x',0,7),('y',4,7),('z',8,7),('ring',12,2)]]
+        return SimpleNamespace(fields=fields,width=len(xyz),height=1,point_step=16,row_step=16*len(xyz),is_bigendian=False,data=raw.tobytes())
+    def edge_panel(self,root):
+        import numpy as np
+        from types import SimpleNamespace
+        w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;panel=w.lidar_camera_page
+        width=.594;rows=(-.15,-.05,.05,.15);xs=np.linspace(-width/2,width/2,60);points=[];rings=[]
+        for ring,y in enumerate(rows):
+            for x in xs:points.append([x,y,0.]);rings.append(ring)
+        xyz=np.asarray(points,np.float32);rings=np.asarray(rings);panel.xyz=xyz;panel.colors=np.ones((len(xyz),4),np.float32);panel.selection=np.abs(xyz[:,0])<=.11
+        im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000,message=self.ring_message(xyz,rings))
+        panel.pair=(im,pc,None,'/camera','/cloud');panel.key='k';panel.reviews={};panel.fit=None;panel.clear_edges()
+        return panel,xyz
+    def test_sheet_width_control_defaults_reset_and_tooltip(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);sw=w.lidar_camera_page.sheet_width
+            self.assertAlmostEqual(sw.minimum(),0);self.assertAlmostEqual(sw.maximum(),3);self.assertEqual(sw.decimals(),3);self.assertAlmostEqual(sw.singleStep(),.005);self.assertEqual(sw.suffix(),' m');self.assertAlmostEqual(sw.value(),.594)
+            self.assertEqual(sw.toolTip(),'Full width of the printed sheet or panel, along the pattern columns. The pattern must be centered on it. Set 0 to ignore the edges.')
+            resets=[reset for reset in w.lidar_camera_page.inspector.resets if reset.widget is sw];self.assertEqual(len(resets),1);reset=resets[0]
+            sw.setValue(.7);self.assertFalse(reset.isHidden());reset.click();self.assertAlmostEqual(sw.value(),.594);self.assertTrue(reset.isHidden())
+    def test_panel_computes_edges_after_fit_colours_them_and_caption_responds(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.edge_panel(Path(d));width=.594
+            with patch.object(panel.view,'set_cloud') as set_cloud:
+                panel.fit_selected()
+                self.assertEqual(len(panel.edges['midpoints']),4);self.assertIn(' · edges on 4 rows',panel.metrics.text());self.assertEqual(panel.metrics.toolTip(),'')
+                colors=set_cloud.call_args.args[1];ends=np.abs(xyz[:,0])>width/2-1e-4
+                self.assertEqual(int(ends.sum()),8);np.testing.assert_allclose(colors[ends],np.tile(EDGE_COLOR,(8,1)),atol=1e-6)
+                panel.sheet_width.setValue(0);self.assertIsNone(panel.edges);self.assertNotIn('edges',panel.metrics.text());self.assertEqual(panel.metrics.toolTip(),'')
+                colors=set_cloud.call_args.args[1];self.assertFalse(np.allclose(colors[ends],np.tile(EDGE_COLOR,(8,1))))
+    def test_panel_no_edges_tooltip_and_oversized_warning_survive(self):
+        import numpy as np
+        from cortex_perception import theme
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.edge_panel(Path(d))
+            panel.fit={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array([.4,.28]),'inliers':np.ones(len(xyz),bool)}
+            panel.sheet_width.setValue(1.0)
+            self.assertTrue(panel.edges_available);self.assertEqual(len(panel.edges['midpoints']),0);self.assertIn(' · no edges found',panel.metrics.text())
+            self.assertEqual(panel.metrics.toolTip(),'The sheet edges were not found. Check the sheet width, or keep the pair for its plane only.')
+            panel.fit['extent_m']=np.array([.8,.5]);panel.update_metrics()
+            self.assertTrue(panel.metrics.text().startswith('Larger than the board · Plane'));self.assertEqual(panel.metrics.color,theme.WARNING)
+            tip=panel.metrics.toolTip();self.assertIn('The pattern is 0.40 × 0.28 m.',tip);self.assertIn('The sheet edges were not found.',tip)
+            panel.fit['extent_m']=np.array([.4,.28]);panel.sheet_width.setValue(.594)
+            panel.pair[1].message.fields=panel.pair[1].message.fields[:3];panel.update_edges();panel.draw_cloud()
+            self.assertFalse(panel.edges_available);self.assertNotIn('edges',panel.metrics.text());self.assertEqual(panel.metrics.toolTip(),'')
+    def test_loaded_pair_recomputes_edges_from_its_cloud_rings(self):
+        import json,numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);panel,xyz=self.edge_panel(root);panel.window.project_path=root/'p.cortex.json'
+            panel.xyz=None;panel.pair=None;panel.clear_edges();panel.fit=None
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000,message=self.ring_message(xyz,np.repeat(np.arange(4),60)))
+            key=panel.pair_key(im,pc,'/camera','/cloud');panel.review_path=panel.review_file();panel.review_path.parent.mkdir(parents=True,exist_ok=True)
+            entry={'decision':'keep','plane':{'normal':[0,0,1],'center':[0,0,0],'rms_m':.001,'extent_m':[.4,.28],'inlier_count':len(xyz),'inlier_indices':list(range(len(xyz)))}}
+            panel.review_path.write_text(json.dumps({'version':1,'pairs':{key:entry}}))
+            image=np.zeros((8,8,3),np.uint8);panel.loaded((im,pc,image,(xyz,np.ones((len(xyz),4),np.float32)),'/camera','/cloud'))
+            self.assertEqual(panel.key,key);self.assertEqual(len(panel.edges['midpoints']),4);self.assertIn(' · edges on 4 rows',panel.metrics.text())
+    def test_keep_saves_edge_fields_and_plane_points_round_trip(self):
+        import json,numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);panel,xyz=self.edge_panel(root);panel.review_path=root/'lidar_camera_calibration'/'reviews.json';panel.review_path.parent.mkdir(parents=True,exist_ok=True)
+            panel.sheet_width.setValue(.7)
+            count=250;panel.xyz=np.column_stack([np.arange(count),np.zeros(count),np.zeros(count)]).astype(np.float32);panel.colors=np.ones((count,4),np.float32);panel.selection=None
+            panel.fit={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array([.4,.28]),'inliers':np.ones(count,bool)}
+            panel.edges={'left':np.array([[1.,2,3]]),'right':np.array([[4.,5,6]]),'midpoints':np.array([[2.5,3.5,4.5]])};panel.edges_available=True
+            panel.pose={'camera_normal':[0,0,1.],'camera_center':[0,0,1.],'reprojection_rms_px':.1,'rvec':[.1,.2,.3],'tvec':[.4,.5,.6]};panel.analyze_camera=lambda:None
+            panel.decision('keep')
+            saved=json.loads(panel.review_path.read_text())['pairs']['k'];self.assertEqual(saved,panel.reviews['k'])
+            self.assertEqual(saved['camera_rvec'],[.1,.2,.3]);self.assertEqual(saved['camera_tvec'],[.4,.5,.6]);self.assertAlmostEqual(saved['sheet_width_m'],.7)
+            self.assertEqual(len(saved['plane_points_m']),200);self.assertEqual(saved['plane_points_m'][0],[0.,0.,0.]);self.assertEqual(saved['plane_points_m'][-1],[249.,0.,0.]);self.assertEqual(len({point[0] for point in saved['plane_points_m']}),200)
+            self.assertEqual(saved['edges'],{'left':[[1.,2.,3.]],'right':[[4.,5.,6.]],'midpoints':[[2.5,3.5,4.5]]})
+    def solve_panel(self,root):
+        import hashlib,numpy as np
+        from cortex_perception.camera_calibration import Board
+        w=Window(settings=settings(root));self.addCleanup(w.close);panel=w.lidar_camera_page
+        folder=root/'lidar_camera_calibration';folder.mkdir();panel.review_path=folder/'reviews.json'
+        intrinsics=root/'cam.yaml';intrinsics.write_text('intrinsics');digest=hashlib.sha256(intrinsics.read_bytes()).hexdigest();panel.intrinsics_path=str(intrinsics);panel.intrinsics_hash=digest
+        board=Board('checkerboard',9,6,.04,.015);translation=np.array([.3,-.2,.5]);panel.reviews={}
+        for i,n in enumerate(np.eye(3)):
+            c=n*2;panel.reviews[f'k{i}']={'id':f'k{i}','decision':'keep','source':'a.mcap','image_record_ns':i+1,'lidar_record_ns':i+2,'camera_topic':'/camera','cloud_topic':'/cloud','intrinsics_sha256':digest,'board':board.to_dict(),'plane':{'normal':n.tolist(),'center':c.tolist()},'camera_normal':n.tolist(),'camera_center':(c+translation).tolist(),'sheet_width_m':.594}
+        return panel,folder
+    def test_solve_refuses_mixed_nonzero_sheet_widths(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,folder=self.solve_panel(Path(d));panel.reviews['k1']['sheet_width_m']=.7;panel.reviews['k2']['sheet_width_m']=0
+            with patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(QtWidgets.QMessageBox,'question') as question,patch.object(QtWidgets.QMessageBox,'information') as information:
+                panel.solve()
+            warning.assert_called_once();self.assertEqual(warning.call_args.args[1],'Incompatible observations');self.assertIn('sheet width',warning.call_args.args[2]);question.assert_not_called();information.assert_not_called();self.assertFalse((folder/'experimental_extrinsics.json').exists())
+    def test_solve_message_reports_planes_only_and_edge_median(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,folder=self.solve_panel(Path(d))
+            for row in panel.reviews.values():row.pop('sheet_width_m',None)
+            with patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(QtWidgets.QMessageBox,'information') as information:
+                panel.solve()
+            warning.assert_not_called();text=information.call_args.args[2];self.assertIn('Matched board planes only. Sideways position may be weak.',text);self.assertIn('Normal condition number:',text);self.assertIn('Translation (m):',text);self.assertIn('Saved experimental_extrinsics.json.',text)
+            result={'status':'experimental_unvalidated','method':'planes_and_edges','rotation':[[1,0,0],[0,1,0],[0,0,1]],'translation_m':[.3,-.2,.5],'pair_count':3,'edge_pair_count':2,'normal_condition_number':4.5,'residuals':[{'side_error_m':.004},{'side_error_m':-.006},{'side_error_m':.002}]}
+            with patch('cortex_perception.lidar_camera_panel.solve_reviews',return_value=result),patch.object(QtWidgets.QMessageBox,'information') as information:
+                panel.solve()
+            text=information.call_args.args[2];self.assertIn('Matched board planes and side edges (edges from 2 of 3 pairs).',text);self.assertIn('4.0 mm',text);self.assertIn('Normal condition number: 4.5.',text)

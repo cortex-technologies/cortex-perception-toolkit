@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import yaml
 from .camera_calibration import analyze
-from .lidar_camera_core import solve_plane_correspondences
+from .lidar_camera_core import refine_with_edges, solve_plane_correspondences
 
 PLANE_SIZE_LIMIT=1.75  # An A2 sheet (0.594 × 0.42 m) around a 0.40 × 0.28 m pattern is about 1.5 times; the rest is measurement slack.
 
@@ -22,6 +22,11 @@ def oversized_plane(extent_m,board):
     long,short=sorted(pattern_size(board),reverse=True)
     a,b=sorted((float(extent_m[0]),float(extent_m[1])),reverse=True)
     return bool(a>PLANE_SIZE_LIMIT*long or b>PLANE_SIZE_LIMIT*short)
+
+def pattern_center_x(board):
+    """Board-frame x of the printed pattern centre; checkerboard origin is its first inner corner."""
+    data=board.to_dict() if hasattr(board,'to_dict') else board
+    return (data['columns']-(1 if data['kind']=='checkerboard' else 0))*data['square_m']/2
 
 def rectify_image(image,K,D):return cv2.undistort(image,K,D)
 
@@ -69,12 +74,32 @@ def solve_reviews(reviews):
         if nl@cl<0:nl=-nl
         cn.append(nc);ln.append(nl);dc.append(nc@cc);dl.append(nl@cl)
     R,t=solve_plane_correspondences(cn,ln,dc,dl)
+    def mids(row):
+        edges=row.get('edges')
+        if not isinstance(edges,dict):return []
+        value=edges.get('midpoints')
+        return value if value is not None and len(value)>0 else []
+    def complete_row(row):
+        points=row.get('plane_points_m')
+        return row.get('camera_rvec') is not None and row.get('camera_tvec') is not None and bool(row.get('board')) and points is not None and len(points)>0
+    edge_rows=[row for row in rows if len(mids(row))>0]
+    kept=[x for x in reviews if x.get('decision')=='keep']
+    complete=all(complete_row(row) for row in kept)
+    if complete and len(edge_rows)>=3:
+        R,t=refine_with_edges(R,t,rows);method='planes_and_edges'
+    else:method='planes'
     sv=np.linalg.svd(np.asarray(cn),compute_uv=False); condition=float(sv[0]/sv[-1])
     residuals=[]
     for row,nc,nl in zip(rows,cn,ln):
-        cc=np.asarray(row['camera_center']);cl=np.asarray(row['plane']['center'])
-        residuals.append({'id':row.get('id'),'normal_error_deg':float(np.degrees(np.arccos(np.clip(nc@(R@nl),-1,1)))),'plane_error_m':float(nc@(R@cl+t-cc))})
-    return {'status':'experimental_unvalidated','equation':'p_camera_optical = rotation @ p_lidar + translation_m','rotation':R.tolist(),'translation_m':t.tolist(),'pair_count':len(rows),'normal_condition_number':condition,'residuals':residuals}
+        cc=np.asarray(row['camera_center']);cl=np.asarray(row['plane']['center']);side=None;midpoints=mids(row)
+        if len(midpoints)>0 and row.get('camera_rvec') is not None and row.get('camera_tvec') is not None and row.get('board'):
+            try:
+                rb=cv2.Rodrigues(np.asarray(row['camera_rvec'],float))[0];tb=np.asarray(row['camera_tvec'],float)
+                q=((R@np.asarray(midpoints,float).reshape(-1,3).T).T+t-tb)@rb
+                side=float(np.median(q[:,0]-pattern_center_x(row['board'])))
+            except (ValueError,TypeError,KeyError):side=None
+        residuals.append({'id':row.get('id'),'normal_error_deg':float(np.degrees(np.arccos(np.clip(nc@(R@nl),-1,1)))),'plane_error_m':float(nc@(R@cl+t-cc)),'side_error_m':side})
+    return {'status':'experimental_unvalidated','method':method,'equation':'p_camera_optical = rotation @ p_lidar + translation_m','rotation':R.tolist(),'translation_m':t.tolist(),'pair_count':len(rows),'edge_pair_count':len(edge_rows),'normal_condition_number':condition,'residuals':residuals}
 
 
 def save_json(path,data):
