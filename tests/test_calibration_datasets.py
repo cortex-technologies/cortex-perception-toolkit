@@ -29,7 +29,7 @@ class DatasetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json');w=Window(str(p),QtCore.QSettings(str(root/'settings.ini'),QtCore.QSettings.IniFormat));self.addCleanup(w.close)
             info=BagInfo('/data/a.mcap',0,1000000000,{'/camera':'sensor_msgs/msg/Image','/cloud':'sensor_msgs/msg/PointCloud2'});w.timeline=SequenceTimeline([info]);w.project.image_topic='/camera';w.project.cloud_topic='/cloud'
-            (p.parent/'camera_calibration'/'existing').mkdir();(p.parent/'lidar_camera_calibration').mkdir();(p.parent/'lidar_camera_calibration'/'existing').mkdir()
+            (p.parent/'camera_calibration'/'existing').mkdir();(p.parent/'lidar_camera_calibration').mkdir(exist_ok=True);(p.parent/'lidar_camera_calibration'/'existing').mkdir()
             w.camera_page.refresh();w.lidar_camera_page.refresh()
             with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.No) as question,patch.object(w.camera_page,'run_work') as work:
                 w.camera_page.start_sampling();question.assert_called_once();work.assert_not_called()

@@ -5,8 +5,10 @@ import cv2
 import numpy as np
 import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
-from .camera_calibration import Board, sample_bags, save_dataset, load_dataset, calibrate
+from .camera_calibration import sample_bags, save_dataset, load_dataset, calibrate
 from .dataset_ui import confirm_resample
+from .timeline import IMAGE_TYPES, topics_of
+from .widgets import BoardFields, ImageView, to_qimage
 
 class Work(QtCore.QThread):
     message=QtCore.pyqtSignal(str)
@@ -19,20 +21,16 @@ class Work(QtCore.QThread):
 
 class CameraPanel(QtWidgets.QWidget):
     def __init__(self, window):
-        super().__init__(); self.window=window; self.directory=None; self.manifest=None; self.worker=None; self.original=None; self.corrected=None
+        super().__init__(); self.window=window; self.directory=None; self.manifest=None; self.worker=None
         layout=QtWidgets.QVBoxLayout(self); layout.setContentsMargins(16,10,16,10)
         heading=QtWidgets.QHBoxLayout(); layout.addLayout(heading)
         title=QtWidgets.QLabel('Camera Calibration'); title.setObjectName('heading'); heading.addWidget(title,1)
         back=QtWidgets.QToolButton(); back.setText('← Project'); back.clicked.connect(window.show_welcome); heading.addWidget(back)
         settings=QtWidgets.QGroupBox('Prepare a dataset from the project bag sequence'); form=QtWidgets.QGridLayout(settings); layout.addWidget(settings)
-        self.topic=QtWidgets.QComboBox(); self.kind=QtWidgets.QComboBox(); self.kind.addItems(['checkerboard','charuco']); self.kind.currentTextChanged.connect(self.board_changed)
-        self.cols=QtWidgets.QSpinBox(); self.cols.setRange(2,100); self.cols.setValue(9)
-        self.rows=QtWidgets.QSpinBox(); self.rows.setRange(2,100); self.rows.setValue(6)
-        self.square=QtWidgets.QDoubleSpinBox(); self.square.setRange(.001,10); self.square.setDecimals(4); self.square.setValue(.04); self.square.setSuffix(' m')
-        self.marker=QtWidgets.QDoubleSpinBox(); self.marker.setRange(.001,10); self.marker.setDecimals(4); self.marker.setValue(.015); self.marker.setSuffix(' m')
-        self.dictionary=QtWidgets.QComboBox(); self.dictionary.addItems([x for x in dir(cv2.aruco) if x.startswith('DICT_') and isinstance(getattr(cv2.aruco,x),int)]); self.dictionary.setCurrentText('DICT_6X6_250')
+        self.boards=BoardFields(self); self.kind=self.boards.kind; self.cols=self.boards.cols; self.rows=self.boards.rows; self.square=self.boards.square; self.marker=self.boards.marker; self.dictionary=self.boards.dictionary
+        self.topic=QtWidgets.QComboBox()
         self.rate=QtWidgets.QDoubleSpinBox(); self.rate.setRange(.01,30); self.rate.setValue(2); self.rate.setSuffix(' Hz')
-        for i,(label,widget) in enumerate([('Image topic',self.topic),('Target',self.kind),('Columns',self.cols),('Rows',self.rows),('Square',self.square),('Marker',self.marker),('Dictionary',self.dictionary),('Sample rate',self.rate)]):
+        for i,(label,widget) in enumerate([('Image topic',self.topic),*self.boards.fields(),('Sample rate',self.rate)]):
             form.addWidget(QtWidgets.QLabel(label),i//4*2,i%4); form.addWidget(widget,i//4*2+1,i%4)
         self.target_hint=QtWidgets.QLabel('Checkerboard: enter inner-corner counts. ChArUco: enter square counts. Measure printed sizes.'); self.target_hint.setObjectName('muted'); self.target_hint.setWordWrap(True); layout.addWidget(self.target_hint)
         actions=QtWidgets.QHBoxLayout();layout.addLayout(actions)
@@ -45,7 +43,7 @@ class CameraPanel(QtWidgets.QWidget):
         images=QtWidgets.QWidget();image_layout=QtWidgets.QHBoxLayout(images);split.addWidget(images); split.setSizes([280,1000])
         self.labels=[]
         for text in ('Original / detections','Undistorted / latest calibration'):
-            col=QtWidgets.QVBoxLayout(); col.addWidget(QtWidgets.QLabel(text)); label=QtWidgets.QLabel('No image');label.setObjectName('cameraImage');label.setAlignment(QtCore.Qt.AlignCenter);label.setWordWrap(True);label.setMinimumSize(150,120);label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);col.addWidget(label,1);image_layout.addLayout(col,1);self.labels.append(label)
+            col=QtWidgets.QVBoxLayout(); col.addWidget(QtWidgets.QLabel(text)); label=ImageView('No image');col.addWidget(label,1);image_layout.addLayout(col,1);self.labels.append(label)
         self.detail=QtWidgets.QLabel('Open or sample a dataset to review images.');self.detail.setWordWrap(True);layout.addWidget(self.detail)
         controls=QtWidgets.QHBoxLayout();layout.addLayout(controls)
         for text,fn in [('Previous',lambda:self.move(-1)),('Keep (K)',lambda:self.mark('keep')),('Reject (R)',lambda:self.mark('reject')),('Next',lambda:self.move(1))]:
@@ -53,15 +51,10 @@ class CameraPanel(QtWidgets.QWidget):
         controls.addStretch();self.status=QtWidgets.QLabel('Calibration uses all kept, detected frames; every fifth view is held out.');self.status.setWordWrap(True);layout.addWidget(self.status)
         for key,fn in [('K',lambda:self.mark('keep')),('R',lambda:self.mark('reject')),('Left',lambda:self.move(-1)),('Right',lambda:self.move(1))]:
             shortcut=QtWidgets.QShortcut(QtGui.QKeySequence(key),self);shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut);shortcut.activated.connect(fn)
-        self.board_changed('checkerboard')
-    def board_changed(self,kind):
-        self.marker.setEnabled(kind=='charuco');self.dictionary.setEnabled(kind=='charuco')
-        self.cols.setValue(10 if kind=='charuco' else 9);self.rows.setValue(7 if kind=='charuco' else 6)
     def refresh(self):
         current=self.topic.currentText();self.topic.clear()
         if self.window.timeline:
-            topics={name for bag in self.window.timeline.bags for name,typ in bag.topics.items() if typ in ('sensor_msgs/msg/Image','sensor_msgs/msg/CompressedImage')}
-            self.topic.addItems(sorted(topics));self.topic.setCurrentText(current or self.window.project.image_topic)
+            self.topic.addItems(topics_of(self.window.timeline.bags,IMAGE_TYPES));self.topic.setCurrentText(current or self.window.project.image_topic)
     def run_work(self,fn,done):
         self.prepare.setEnabled(False);self.open.setEnabled(False);self.calibrate_button.setEnabled(False)
         self.worker=Work(fn,self);self.worker.message.connect(self.status.setText);self.worker.done.connect(done);self.worker.error.connect(lambda msg: QtWidgets.QMessageBox.warning(self,'Camera calibration',msg));self.worker.finished.connect(self.work_finished);self.worker.start()
@@ -70,7 +63,7 @@ class CameraPanel(QtWidgets.QWidget):
     def start_sampling(self):
         if not self.window.ensure_project():return
         if not self.window.timeline or not self.topic.currentText():QtWidgets.QMessageBox.warning(self,'No image data','Add bags in Bag Viewer and select an image topic.');return
-        try:board=Board(self.kind.currentText(),self.cols.value(),self.rows.value(),self.square.value(),self.marker.value(),self.dictionary.currentText())
+        try:board=self.boards.board()
         except ValueError as e:QtWidgets.QMessageBox.warning(self,'Invalid target',str(e));return
         folder=self.window.project_path.parent/'camera_calibration'
         if not confirm_resample(self,folder):return
@@ -84,8 +77,8 @@ class CameraPanel(QtWidgets.QWidget):
             try:self.set_dataset(Path(path),load_dataset(path))
             except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot open dataset',str(e))
     def clear_dataset(self):
-        self.directory=None;self.manifest=None;self.list.clear();self.count.setText('No dataset open');self.original=None;self.corrected=None
-        for label in self.labels:label.clear();label.setText('No image')
+        self.directory=None;self.manifest=None;self.list.clear();self.count.setText('No dataset open')
+        for label in self.labels:label.set_message('No image')
         self.detail.setText('Open or sample a dataset to review images.');self.status.setText('Calibration uses all kept, detected frames; every fifth view is held out.')
     def set_dataset(self,directory,manifest):
         self.directory=Path(directory);self.manifest=manifest;self.list.clear()
@@ -96,24 +89,19 @@ class CameraPanel(QtWidgets.QWidget):
         frames=self.manifest['frames'];self.count.setText(f'{len(frames)} sampled · {sum(f["detected"] for f in frames)} detected · {sum(f["decision"]=="keep" for f in frames)} kept')
     def select(self,row):
         if not self.manifest or not 0<=row<len(self.manifest['frames']):return
-        f=self.manifest['frames'][row];img=cv2.imread(str(self.directory/'images'/f['filename']));self.original=None;self.corrected=None
-        if img is None:self.detail.setText('Image unavailable: '+f['filename']);return
-        self.labels[1].setText('No usable calibration yet')
+        f=self.manifest['frames'][row];img=cv2.imread(str(self.directory/'images'/f['filename']))
+        if img is None:
+            for label in self.labels:label.set_message('Image unavailable')
+            self.detail.setText('Image unavailable: '+f['filename']);return
+        self.labels[1].set_message('No usable calibration yet')
         try:
             cal=yaml.safe_load((self.directory/'camera_intrinsics.yaml').read_text());h,w=img.shape[:2]
             if [w,h]!=[cal['image_width'],cal['image_height']]:raise ValueError('Resolution differs')
-            K=np.asarray(cal['camera_matrix']['data']).reshape(3,3);D=np.asarray(cal['distortion_coefficients']['data']);self.corrected=self.qimage(cv2.undistort(img,K,D))
+            K=np.asarray(cal['camera_matrix']['data']).reshape(3,3);D=np.asarray(cal['distortion_coefficients']['data']);self.labels[1].set_image(to_qimage(cv2.undistort(img,K,D)))
         except (OSError,KeyError,TypeError,ValueError,yaml.YAMLError,cv2.error):pass
         for x,y in f['corners']:cv2.circle(img,(round(x),round(y)),4,(0,255,0),-1)
-        self.original=self.qimage(img);self.render();metric=f" | sharpness {f['sharpness']:.1f} | coverage {f['coverage']*100:.1f}%" if f.get('detected') else ''
+        self.labels[0].set_image(to_qimage(img));metric=f" | sharpness {f['sharpness']:.1f} | coverage {f['coverage']*100:.1f}%" if f.get('detected') else ''
         self.detail.setText(f"{row+1}/{len(self.manifest['frames'])} | {f['decision'].upper()} | {f['corner_count']} corners{metric}\n{f['hint']}\n{f.get('source','')} · record time {f['timestamp_ns']}")
-    @staticmethod
-    def qimage(img):
-        rgb=cv2.cvtColor(img,cv2.COLOR_BGR2RGB);h,w=rgb.shape[:2];return QtGui.QImage(rgb.data,w,h,rgb.strides[0],QtGui.QImage.Format_RGB888).copy()
-    def render(self):
-        for label,img in zip(self.labels,[self.original,self.corrected]):
-            if img is not None:label.setPixmap(QtGui.QPixmap.fromImage(img).scaled(label.size(),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
-    def resizeEvent(self,event):super().resizeEvent(event);self.render()
     def move(self,offset):self.list.setCurrentRow(max(0,min(self.list.count()-1,self.list.currentRow()+offset)))
     def mark(self,decision):
         row=self.list.currentRow()

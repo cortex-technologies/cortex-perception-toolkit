@@ -2,8 +2,8 @@
 import argparse
 import sys
 import time
+import traceback
 from pathlib import Path
-import cv2
 import numpy as np
 import pyqtgraph.opengl as gl
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -12,6 +12,7 @@ from .project import Project, load_project, save_project, move_bag, create_proje
 from .timeline import Timeline, SequenceTimeline
 from .camera_panel import CameraPanel
 from .lidar_camera_panel import LidarCameraPanel
+from .widgets import ImageView, to_qimage
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -40,7 +41,7 @@ class ProjectTree(QtWidgets.QTreeWidget):
 class Window(QtWidgets.QMainWindow):
     request=QtCore.pyqtSignal(int,object,object,str,str)
     def __init__(self,project_path=None,settings=None):
-        super().__init__();self.project_path=None;self.project=None;self.timeline=None;self.cursor=0;self.pending=None;self.busy=False;self.generation=0;self.image_data=None;self.last_tick=None;self.min_valid_generation=0;self.bag_infos={}
+        super().__init__();self.project_path=None;self.project=None;self.timeline=None;self.cursor=0;self.pending=None;self.busy=False;self.generation=0;self.last_tick=None;self.min_valid_generation=0;self.bag_infos={};self.missing_bags=[]
         self.settings=settings if settings is not None else QtCore.QSettings('Cortex Technologies','Cortex Perception')
         self.setWindowTitle('Cortex Perception');self.resize(1600,950)
         self.worker_thread=QtCore.QThread(self);self.worker=Decoder();self.worker.moveToThread(self.worker_thread);self.request.connect(self.worker.read);self.worker.ready.connect(self.completed);self.worker.failed.connect(self.failed);self.worker_thread.start()
@@ -111,7 +112,9 @@ class Window(QtWidgets.QMainWindow):
         tools.addStretch(1)
         self.bag_tree=ProjectTree();self.bag_tree.setHeaderHidden(True);self.bag_tree.setIndentation(16);self.bag_tree.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove);self.bag_tree.setDefaultDropAction(QtCore.Qt.MoveAction);self.bag_tree.setDragEnabled(True);self.bag_tree.setAcceptDrops(True);self.bag_tree.setDropIndicatorShown(True);self.bag_tree.setAutoScroll(True);self.bag_tree.setAutoScrollMargin(32);self.bag_tree.itemDoubleClicked.connect(self.tree_activated);self.bag_tree.reorder_requested.connect(self.reorder_drop);self.bag_tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu);self.bag_tree.customContextMenuRequested.connect(self.tree_menu);bag_nav_layout.addWidget(self.bag_tree,1)
         note=QtWidgets.QLabel('Drag recordings or use ↑ / ↓ to set playback order. Remove only unlinks the bag.');note.setObjectName('muted');note.setWordWrap(True);bag_nav_layout.addWidget(note);bag_nav_layout.addSpacing(30)
-        viewer=QtWidgets.QWidget();bag_splitter.addWidget(viewer);bag_splitter.addWidget(bag_nav);bag_splitter.setSizes([1000,230]);bag_splitter.setStretchFactor(0,1)
+        self.viewer=viewer=QtWidgets.QWidget();bag_splitter.addWidget(viewer);bag_splitter.addWidget(bag_nav);bag_splitter.setSizes([1000,230]);bag_splitter.setStretchFactor(0,1)
+        for key,fn in [('Space',self.toggle_play),('Left',lambda:self.step(-100_000_000)),('Right',lambda:self.step(100_000_000))]:
+            shortcut=QtWidgets.QShortcut(QtGui.QKeySequence(key),self.viewer);shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut);shortcut.activated.connect(fn)
         layout=QtWidgets.QVBoxLayout(viewer);layout.setContentsMargins(16,10,16,10);layout.setSpacing(6)
         heading=QtWidgets.QHBoxLayout();layout.addLayout(heading)
         titlecol=QtWidgets.QVBoxLayout();titlecol.setSpacing(2);heading.addLayout(titlecol,1)
@@ -124,7 +127,7 @@ class Window(QtWidgets.QMainWindow):
         self.image_topic.currentTextChanged.connect(self.topics_changed);self.cloud_topic.currentTextChanged.connect(self.topics_changed)
         split=QtWidgets.QSplitter();layout.addWidget(split,1)
         camera_group=QtWidgets.QGroupBox('Camera');camera_layout=QtWidgets.QVBoxLayout(camera_group);camera_layout.setContentsMargins(7,14,7,7)
-        self.image=QtWidgets.QLabel('Open a project and add a bag to inspect camera data.');self.image.setObjectName('cameraImage');self.image.setWordWrap(True);self.image.setAlignment(QtCore.Qt.AlignCenter);self.image.setMinimumWidth(180);self.image.setMinimumHeight(140);self.image.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);camera_layout.addWidget(self.image);split.addWidget(camera_group)
+        self.image=ImageView('Open a project and add a bag to inspect camera data.');camera_layout.addWidget(self.image);split.addWidget(camera_group)
         cloud_group=QtWidgets.QGroupBox('Point cloud');cloud_layout=QtWidgets.QVBoxLayout(cloud_group);cloud_layout.setContentsMargins(7,14,7,7)
         self.view=gl.GLViewWidget();self.view.setBackgroundColor((21,25,34));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);self.view.setMinimumHeight(140);cloud_layout.addWidget(self.view);split.addWidget(cloud_group);split.setMinimumHeight(190);split.setSizes([550,750])
         timeline_label=QtWidgets.QLabel('TIMELINE');timeline_label.setObjectName('section');layout.addWidget(timeline_label)
@@ -210,17 +213,20 @@ class Window(QtWidgets.QMainWindow):
         self.pause();ok,_=QtCore.QFile.moveToTrash(str(path))
         if not ok:
             QtWidgets.QMessageBox.warning(self,'Cannot move to Trash','The desktop Trash could not accept this item. No files were deleted.');return
+        self.clear_panels_under(path)
         self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
         if closing:
-            self.project=None;self.project_path=None;self.timeline=None;self.bag_infos={};self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.image_data=None;self.image.clear();self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear();self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.workspace_stack.setCurrentWidget(self.welcome_page);self.update_welcome_project();self.refresh_tree();return
+            self.project=None;self.project_path=None;self.timeline=None;self.bag_infos={};self.missing_bags=[];self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.image.set_message('Camera image');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear();self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.workspace_stack.setCurrentWidget(self.welcome_page);self.update_welcome_project();self.update_title();self.refresh_tree();return
         if linked:
             self.project.bags=[p for p in self.project.bags if p not in linked]
-            for bag in linked:self.bag_infos.pop(bag,None)
-            self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]) if self.project.bags else None
+            for bag in linked:
+                self.bag_infos.pop(bag,None)
+                if bag in self.missing_bags:self.missing_bags.remove(bag)
+            self.timeline=self.make_timeline()
             self.cursor=max(0,min(self.cursor,self.timeline.end_ns)) if self.timeline else 0
             self.refresh_topics();self.show_cursor() if self.timeline else None;self.save()
             if self.timeline:self.schedule()
-            else:self.image_data=None;self.image.clear();self.image.setText('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear()
+            else:self.image.set_message('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear()
     def set_sidebar_visible(self,visible):
         self.sidebar.setVisible(visible)
         if hasattr(self,'project_toggle'):QtCore.QTimer.singleShot(0,self.position_panel_arrows)
@@ -241,8 +247,9 @@ class Window(QtWidgets.QMainWindow):
             item=QtWidgets.QTreeWidgetItem(['No project open']);item.setDisabled(True);self.bag_tree.addTopLevelItem(item);return
         root=QtWidgets.QTreeWidgetItem([self.project.name]);root.setToolTip(0,str(self.project_path or ''));self.bag_tree.addTopLevelItem(root)
         recordings=QtWidgets.QTreeWidgetItem(['Recordings']);root.addChild(recordings)
-        for bag in self.timeline.bags if self.timeline else []:
-            child=QtWidgets.QTreeWidgetItem([Path(bag.path).name]);child.setToolTip(0,bag.path);child.setData(0,QtCore.Qt.UserRole,('bag',bag.path));recordings.addChild(child)
+        for bag in self.project.bags:
+            missing=bag not in self.bag_infos
+            child=QtWidgets.QTreeWidgetItem([Path(bag).name+' (missing)' if missing else Path(bag).name]);child.setToolTip(0,bag);child.setData(0,QtCore.Qt.UserRole,('bag',bag));recordings.addChild(child)
         if not recordings.childCount():
             child=QtWidgets.QTreeWidgetItem(['No recordings']);child.setDisabled(True);recordings.addChild(child)
         topics=QtWidgets.QTreeWidgetItem(['Topics']);root.addChild(topics)
@@ -254,7 +261,9 @@ class Window(QtWidgets.QMainWindow):
         payload=item.data(0,QtCore.Qt.UserRole)
         if not payload:return
         kind,value=payload
-        if kind=='bag' and self.timeline:self.show_bag_viewer();self.pause();self.cursor=self.timeline.position_of(value) if isinstance(self.timeline,SequenceTimeline) else next(b.start_ns for b in self.timeline.bags if b.path==value);self.show_cursor();self.schedule();self.save()
+        if kind=='bag':
+            if not self.timeline or value not in self.bag_infos:self.status.setText('Recording is missing: '+str(value));return
+            self.show_bag_viewer();self.pause();self.cursor=self.timeline.position_of(value) if isinstance(self.timeline,SequenceTimeline) else next(b.start_ns for b in self.timeline.bags if b.path==value);self.show_cursor();self.schedule();self.save()
         elif kind=='image':self.image_topic.setCurrentText(value)
         elif kind=='cloud':self.cloud_topic.setCurrentText(value)
     def recent_paths(self):
@@ -285,23 +294,55 @@ class Window(QtWidgets.QMainWindow):
     def open_project(self):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,'Open project',str(Path.home()),'Cortex project (*.cortex.json)')
         if path:self.open_project_path(path)
+    def make_timeline(self):
+        bags=[self.bag_infos[p] for p in self.project.bags if p in self.bag_infos]
+        return SequenceTimeline(bags) if bags else None
+    def inspect_paths(self,paths,title):
+        if not paths:return [], []
+        progress=QtWidgets.QProgressDialog('Inspecting recordings…','Cancel',0,len(paths),self);progress.setWindowTitle(title);progress.setWindowModality(QtCore.Qt.WindowModal);progress.setMinimumDuration(400);infos=[];failures=[]
+        try:
+            for i,p in enumerate(paths):
+                progress.setLabelText(f'Inspecting {i+1}/{len(paths)}: {Path(p).name}');progress.setValue(i);QtWidgets.QApplication.processEvents()
+                if progress.wasCanceled():return None
+                try:infos.append(inspect_bag(p))
+                except Exception as exc:failures.append((p,f'{type(exc).__name__}: {exc}'))
+        finally:progress.close()
+        return infos,failures
+    def clear_panels_under(self,path):
+        root=Path(path).resolve()
+        for panel,attr,clear in ((self.camera_page,'directory',self.camera_page.clear_dataset),(self.lidar_camera_page,'dataset_dir',self.lidar_camera_page.manual_mode)):
+            current=getattr(panel,attr)
+            if current is None:continue
+            try:current=Path(current).resolve()
+            except OSError:continue
+            if current==root or current.is_relative_to(root):clear()
+    def update_title(self):
+        self.setWindowTitle(f'{self.project.name} - Cortex Perception' if self.project else 'Cortex Perception')
     def open_project_path(self,path):
         if (self.camera_page.worker is not None and self.camera_page.worker.isRunning()) or (self.lidar_camera_page.worker is not None and self.lidar_camera_page.worker.isRunning()):
             QtWidgets.QMessageBox.information(self,'Work in progress','Wait for camera processing to finish before switching projects.');return
-        try:
-            project=load_project(path);bags=[inspect_bag(x) for x in project.bags]
+        try:project=load_project(path)
         except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot open project',str(e));return
-        self.pause();self.image_data=None;self.image.clear();self.image.setText('Camera image');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.project_path=Path(path);self.project=project;self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        project.bags=[str(Path(p).resolve()) for p in project.bags]
+        inspected=self.inspect_paths(project.bags,'Open project')
+        if inspected is None:return
+        infos,failures=inspected
+        self.pause();self.image.set_message('Camera image');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.project_path=Path(path);self.project=project;self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        self.bag_infos={b.path:b for b in infos};self.missing_bags=[p for p in project.bags if p not in self.bag_infos]
         if project.timeline_mode=='record_time':
-            bags.sort(key=lambda b:(b.start_ns,b.path));project.bags=[b.path for b in bags]
-        self.bag_infos={b.path:b for b in bags};self.timeline=SequenceTimeline(bags) if bags else None;self.title.setText('Project: '+project.name);self.update_welcome_project();self.refresh_project_files();self.refresh_topics()
+            available=sorted(infos,key=lambda b:(b.start_ns,b.path));project.bags=[b.path for b in available]+self.missing_bags
+        self.timeline=self.make_timeline();self.title.setText('Project: '+project.name);self.update_welcome_project();self.update_title();self.refresh_project_files();self.refresh_topics()
         if self.timeline:
             if project.timeline_mode=='record_time' and project.cursor_ns is not None:
-                matches=[b for b in bags if b.start_ns<=project.cursor_ns<=b.end_ns];self.cursor=self.timeline.position_of(matches[0].path,project.cursor_ns) if matches else 0
+                matches=[b for b in self.timeline.bags if b.start_ns<=project.cursor_ns<=b.end_ns];self.cursor=self.timeline.position_of(matches[0].path,project.cursor_ns) if matches else 0
             else:self.cursor=max(0,min(self.timeline.end_ns,project.cursor_ns or 0))
             project.timeline_mode='sequence';self.show_cursor();self.schedule()
-        else:self.status.setText('Project has no bags. Add a bag directory or MCAP files.')
+        else:
+            self.cursor=0;self.slider.setValue(0);self.time_label.setText('00:00.000');self.status.setText('No recording in this project can be read. Check that the drive is mounted.' if self.missing_bags else 'Project has no bags. Add a bag directory or MCAP files.')
         self.remember_project(self.project_path)
+        if self.missing_bags:
+            names=[Path(p).name for p in self.missing_bags];shown=', '.join(names[:8])+(f' and {len(names)-8} more' if len(names)>8 else '')
+            QtWidgets.QMessageBox.warning(self,'Recordings missing',f'{len(names)} recording(s) could not be read and were kept in the project:\n{shown}')
     def ensure_project(self):
         if self.project is None:QtWidgets.QMessageBox.information(self,'Create a project','Create or open a project first.');return False
         return True
@@ -319,17 +360,16 @@ class Window(QtWidgets.QMainWindow):
         paths,_=QtWidgets.QFileDialog.getOpenFileNames(self,'Select MCAP files',str(self.project_path.parent.resolve()),'MCAP (*.mcap)')
         if paths:self.add_paths(paths)
     def add_paths(self,paths):
-        resolved=[str(Path(p).resolve()) for p in paths];new=[p for p in resolved if p not in self.project.bags];new=list(dict.fromkeys(new))
+        resolved=[str(Path(p).resolve()) for p in paths];new=[p for p in resolved if p not in self.project.bags or p in self.missing_bags];new=list(dict.fromkeys(new))
         if not new:return
-        progress=QtWidgets.QProgressDialog('Inspecting recordings…','Cancel',0,len(new),self);progress.setWindowTitle('Add recordings');progress.setWindowModality(QtCore.Qt.WindowModal);progress.setMinimumDuration(0);infos=[]
-        try:
-            for i,p in enumerate(new):
-                progress.setLabelText(f'Inspecting {i+1}/{len(new)}: {Path(p).name}');progress.setValue(i);QtWidgets.QApplication.processEvents()
-                if progress.wasCanceled():return
-                infos.append(inspect_bag(p))
-        except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot add bag',str(e));return
-        finally:progress.close()
-        self.pause();self.project.bags.extend(new);self.bag_infos.update({b.path:b for b in infos});self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]);self.generation+=1;self.pending=None;self.refresh_topics();self.cursor=self.timeline.start_ns if self.project.cursor_ns is None else max(self.timeline.start_ns,min(self.timeline.end_ns,self.project.cursor_ns));self.show_cursor();self.save();self.schedule()
+        inspected=self.inspect_paths(new,'Add recordings')
+        if inspected is None:return
+        infos,failures=inspected
+        names=[f'{Path(p).name}: {m}' for p,m in failures];detail='\n'.join(names[:8])+(f'\nand {len(names)-8} more' if len(names)>8 else '')
+        if not infos:
+            QtWidgets.QMessageBox.warning(self,'Cannot add recordings','None of the selected recordings could be read.\n'+detail);return
+        self.pause();self.project.bags.extend([b.path for b in infos if b.path not in self.project.bags]);self.bag_infos.update({b.path:b for b in infos});self.missing_bags=[p for p in self.missing_bags if p not in self.bag_infos];self.timeline=self.make_timeline();self.generation+=1;self.pending=None;self.refresh_topics();self.cursor=self.timeline.start_ns if self.project.cursor_ns is None else max(self.timeline.start_ns,min(self.timeline.end_ns,self.project.cursor_ns));self.show_cursor();self.save();self.schedule()
+        if failures:QtWidgets.QMessageBox.warning(self,'Some recordings failed',detail)
     def tree_menu(self,pos):
         item=self.bag_tree.itemAt(pos)
         if item:self.bag_tree.setCurrentItem(item)
@@ -352,8 +392,12 @@ class Window(QtWidgets.QMainWindow):
         self.reorder_bag(old,new)
     def reorder_bag(self,old,new):
         if old==new:return
-        current_bag,record_time=self.timeline.resolve(self.cursor);self.pause();move_bag(self.project,old,new)
-        self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]);self.cursor=self.timeline.position_of(current_bag.path,record_time);self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        current_bag,record_time=(self.timeline.resolve(self.cursor) if self.timeline else (None,None));self.pause();move_bag(self.project,old,new)
+        self.timeline=self.make_timeline()
+        if self.timeline:
+            if current_bag is not None and current_bag.path in self.bag_infos:self.cursor=self.timeline.position_of(current_bag.path,record_time)
+            else:self.cursor=self.timeline.position_of(next(p for p in self.project.bags if p in self.bag_infos))
+        self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
         selected=self.project.bags[new];self.refresh_tree();self.select_bag_in_tree(selected);self.show_cursor();self.save();self.schedule()
     def select_bag_in_tree(self,path):
         root=self.bag_tree.topLevelItem(0)
@@ -365,13 +409,17 @@ class Window(QtWidgets.QMainWindow):
     def remove_selected(self):
         path=self.selected_bag()
         if path is None:return
-        current_bag,record_time=self.timeline.resolve(self.cursor);self.pause();index=self.project.bags.index(path);self.project.bags.pop(index);self.bag_infos.pop(path,None);self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
-        self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]) if self.project.bags else None
+        current_bag,record_time=(self.timeline.resolve(self.cursor) if self.timeline else (None,None));self.pause();index=self.project.bags.index(path);self.project.bags.pop(index);self.bag_infos.pop(path,None)
+        if path in self.missing_bags:self.missing_bags.remove(path)
+        self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        self.timeline=self.make_timeline()
         if self.timeline:
-            next_path=current_bag.path if current_bag.path in self.project.bags else self.project.bags[min(index,len(self.project.bags)-1)]
-            self.cursor=self.timeline.position_of(next_path,record_time if next_path==current_bag.path else None);self.refresh_topics();self.select_bag_in_tree(next_path);self.show_cursor();self.save();self.schedule()
+            readable=[p for p in self.project.bags if p in self.bag_infos]
+            if current_bag is not None and current_bag.path in self.bag_infos:next_path=current_bag.path;self.cursor=self.timeline.position_of(next_path,record_time)
+            else:next_path=readable[min(index,len(readable)-1)];self.cursor=self.timeline.position_of(next_path)
+            self.refresh_topics();self.select_bag_in_tree(next_path);self.show_cursor();self.save();self.schedule()
         else:
-            self.cursor=0;self.refresh_topics();self.image_data=None;self.image.clear();self.image.setText('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.slider.setValue(0);self.time_label.setText('00:00.000');self.status.setText('Recording removed from project; source file was not changed.');self.save()
+            self.cursor=0;self.refresh_topics();self.image.set_message('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.slider.setValue(0);self.time_label.setText('00:00.000');self.status.setText('Recording removed from project; source file was not changed.');self.save()
     def refresh_topics(self):
         topics={}
         if self.timeline:
@@ -384,14 +432,15 @@ class Window(QtWidgets.QMainWindow):
             if preferred in choices:combo.setCurrentText(preferred)
             elif choices:combo.setCurrentText('/image_raw/compressed' if '/image_raw/compressed' in choices else '/hesai/pandar' if '/hesai/pandar' in choices else choices[0])
             combo.blockSignals(False)
-        if self.project:self.project.image_topic=self.image_topic.currentText();self.project.cloud_topic=self.cloud_topic.currentText()
+        # An unreadable recording may hold the chosen topic, so keep the saved choice until something replaces it.
+        if self.project:self.project.image_topic=self.image_topic.currentText() or (self.project.image_topic if self.missing_bags else '');self.project.cloud_topic=self.cloud_topic.currentText() or (self.project.cloud_topic if self.missing_bags else '')
         self.refresh_tree()
     def topics_changed(self):
         if not self.project:return
         self.project.image_topic=self.image_topic.currentText();self.project.cloud_topic=self.cloud_topic.currentText();self.save();self.schedule()
     def save(self):
         if self.project and self.project_path:
-            self.project.cursor_ns=self.cursor if self.timeline else None
+            if self.timeline or not self.missing_bags:self.project.cursor_ns=self.cursor if self.timeline else None
             try:save_project(self.project_path,self.project)
             except OSError as e:self.status.setText('Project save failed: '+str(e))
     def slider_changed(self,value):
@@ -427,10 +476,8 @@ class Window(QtWidgets.QMainWindow):
         if self.pending:
             req=self.pending;self.pending=None;self.busy=True;self.request.emit(*req)
     def render(self,image,cloud,bgr,cloud_data):
-        self.image_data=None
-        if bgr is not None:
-            rgb=cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB);h,w=rgb.shape[:2];self.image_data=QtGui.QImage(rgb.data,w,h,rgb.strides[0],QtGui.QImage.Format_RGB888).copy();self.render_image()
-        else:self.image.clear();self.image.setText('No matching image near this time')
+        if bgr is not None:self.image.set_image(to_qimage(bgr))
+        else:self.image.set_message('No matching image near this time')
         if cloud_data is not None:
             xyz,colors=cloud_data;self.scatter.setData(pos=xyz,color=colors,size=3,pxMode=True)
         else:self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True)
@@ -442,16 +489,26 @@ class Window(QtWidgets.QMainWindow):
         self.status.setText(f'{len(self.timeline.bags)} bag(s)  ·  Header difference: {gap}  ·  '+(f'{len(cloud_data[0]):,} points' if cloud_data else 'No cloud near this time')+('  ·  Timeline gap' if not self.timeline.overlapping(self.cursor) else '')+('  ·  Overlapping bags' if len(self.timeline.overlapping(self.cursor))>1 else ''));self.status.setToolTip(' | '.join(parts))
         describe=lambda label,m: f'{label}: record {m.record_ns}, header {m.header_ns if m.header_ns is not None else "missing"}' if m else f'{label}: no message'
         self.timestamps.setText(describe('Camera',image)+'  |  '+describe('LiDAR',cloud)+'  (nanoseconds)');self.timestamps.setToolTip(self.timestamps.text())
-    def render_image(self):
-        if self.image_data is not None:self.image.setPixmap(QtGui.QPixmap.fromImage(self.image_data).scaled(self.image.size(),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
     def resizeEvent(self,event):
-        super().resizeEvent(event);self.render_image()
+        super().resizeEvent(event)
         if hasattr(self,'project_toggle'):QtCore.QTimer.singleShot(0,self.position_panel_arrows)
     def closeEvent(self,event):
         if (self.camera_page.worker is not None and self.camera_page.worker.isRunning()) or (self.lidar_camera_page.worker is not None and self.lidar_camera_page.worker.isRunning()):
             QtWidgets.QMessageBox.information(self,'Work in progress','Wait for camera calibration processing to finish before closing.');event.ignore();return
         self.pause();self.save();self.worker_thread.quit();self.worker_thread.wait();super().closeEvent(event)
 
+def install_excepthook():
+    active=False
+    def hook(exc_type,exc,tb):
+        nonlocal active
+        if active:return
+        active=True
+        try:
+            traceback.print_exception(exc_type,exc,tb)
+            QtWidgets.QMessageBox.critical(None,'Unexpected error',f'{exc_type.__name__}: {exc}')
+        finally:active=False
+    sys.excepthook=hook
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',nargs='?');a=p.parse_args();app=QtWidgets.QApplication(sys.argv);window=Window(a.project);window.show();sys.exit(app.exec_())
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',nargs='?');a=p.parse_args();app=QtWidgets.QApplication(sys.argv);install_excepthook();window=Window(a.project);window.show();sys.exit(app.exec_())
 if __name__=='__main__':main()

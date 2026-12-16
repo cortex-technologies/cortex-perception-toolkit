@@ -2,7 +2,9 @@
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import cv2
 import numpy as np
 import yaml
@@ -51,6 +53,14 @@ def save_dataset(directory, manifest):
 
 def load_dataset(directory): return json.loads((Path(directory)/'manifest.json').read_text())
 
+def _write_atomic(path,text):
+    path=Path(path);fd,tmp=tempfile.mkstemp(prefix='.cortex-',suffix='.tmp',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf8') as f:f.write(text)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
 
 def sample_bags(bags, topic, board, interval, directory, progress=lambda text: None):
     from .bags import decode_image, iter_bag_messages
@@ -96,4 +106,4 @@ def calibrate(directory):
     fingerprint=hashlib.sha256(json.dumps([(f['filename'],f['decision']) for f in manifest['frames']]).encode()).hexdigest()
     result={'train_count':len(train),'holdout_count':len(hold),'train_rms_px':float(rms),'holdout_mean_rms_px':float(np.mean(errors)) if errors else None,'decision_fingerprint':fingerprint,'camera_matrix':K.tolist(),'distortion_coefficients':D.ravel().tolist()}
     ros={'image_width':manifest['image_size'][0],'image_height':manifest['image_size'][1],'camera_name':'camera','camera_matrix':{'rows':3,'cols':3,'data':K.ravel().tolist()},'distortion_model':'plumb_bob','distortion_coefficients':{'rows':1,'cols':len(D.ravel()),'data':D.ravel().tolist()},'rectification_matrix':{'rows':3,'cols':3,'data':np.eye(3).ravel().tolist()},'projection_matrix':{'rows':3,'cols':4,'data':np.column_stack((K,np.zeros(3))).ravel().tolist()}}
-    (directory/'calibration.json').write_text(json.dumps(result,indent=2)+'\n'); (directory/'camera_intrinsics.yaml').write_text(yaml.safe_dump(ros,sort_keys=False)); return result
+    _write_atomic(directory/'calibration.json',json.dumps(result,indent=2)+'\n'); _write_atomic(directory/'camera_intrinsics.yaml',yaml.safe_dump(ros,sort_keys=False)); return result

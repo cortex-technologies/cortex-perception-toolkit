@@ -1,0 +1,124 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PyQt5 import QtCore,QtGui,QtWidgets
+from cortex_perception.app import Window
+from cortex_perception.project import Project,create_project_scaffold,load_project,save_project
+from cortex_perception.timeline import BagInfo,SequenceTimeline
+
+if QtWidgets.QApplication.instance() is None:QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)
+app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+IMAGE='sensor_msgs/msg/Image';CLOUD='sensor_msgs/msg/PointCloud2'
+
+def settings(folder):return QtCore.QSettings(str(Path(folder)/'settings.ini'),QtCore.QSettings.IniFormat)
+
+class MissingRecordingTests(unittest.TestCase):
+    def test_project_with_missing_bag_opens_with_rest_and_keeps_path_on_save(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json')
+            good=str((p.parent/'bags'/'good.mcap').resolve());missing=str((root/'gone'/'missing.mcap').resolve());Path(good).touch();save_project(p,Project('Survey',[good,missing]))
+            info=BagInfo(good,0,1_000_000_000,{'/camera':IMAGE,'/cloud':CLOUD})
+            def fake(path):
+                if str(Path(path).resolve())==good:return info
+                raise FileNotFoundError(path)
+            w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            with patch('cortex_perception.app.inspect_bag',side_effect=fake),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                w.open_project_path(str(p))
+            self.assertEqual(warning.call_count,1);self.assertIn(missing,w.project.bags);self.assertEqual([b.path for b in w.timeline.bags],[good]);self.assertEqual(w.missing_bags,[missing])
+            self.assertEqual(w.windowTitle(),'Survey - Cortex Perception')
+            recordings=w.bag_tree.topLevelItem(0).child(0);texts=[recordings.child(i).text(0) for i in range(recordings.childCount())]
+            self.assertIn('good.mcap',texts);self.assertIn('missing.mcap (missing)',texts)
+            missing_item=next(recordings.child(i) for i in range(recordings.childCount()) if 'missing' in recordings.child(i).text(0))
+            w.tree_activated(missing_item,0)
+            w.save();saved=load_project(p);self.assertIn(missing,saved.bags);self.assertIn(good,saved.bags)
+    def test_all_missing_opens_without_timeline_and_resets_position(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json');missing=str((root/'gone'/'gone.mcap').resolve());save_project(p,Project('Survey',[missing]))
+            w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            w.cursor=123;w.slider.setValue(500_000);w.time_label.setText('stale')
+            with patch('cortex_perception.app.inspect_bag',side_effect=FileNotFoundError),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                w.open_project_path(str(p))
+            self.assertIsNone(w.timeline);self.assertEqual(w.cursor,0);self.assertEqual(w.slider.value(),0);self.assertEqual(w.time_label.text(),'00:00.000');self.assertEqual(w.missing_bags,[missing]);self.assertEqual(warning.call_count,1)
+            self.assertEqual(w.project.bags,[missing])
+    def test_removing_and_reordering_a_missing_bag(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);good=str((root/'good.mcap').resolve());missing=str((root/'missing.mcap').resolve())
+            w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            info=BagInfo(good,0,1_000_000_000,{'/camera':IMAGE})
+            w.project=Project('P',[good,missing]);w.project_path=root/'p.cortex.json';w.bag_infos={good:info};w.timeline=SequenceTimeline([info]);w.missing_bags=[missing];w.cursor=0;w.refresh_topics()
+            w.select_bag_in_tree(missing);w.move_selected(-1)
+            self.assertEqual(w.project.bags,[missing,good]);self.assertEqual([b.path for b in w.timeline.bags],[good])
+            w.select_bag_in_tree(missing);w.remove_selected()
+            self.assertEqual(w.project.bags,[good]);self.assertEqual(w.missing_bags,[]);self.assertEqual([b.path for b in w.timeline.bags],[good])
+    def test_removing_and_reordering_without_a_timeline(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=str((root/'a.mcap').resolve());b=str((root/'b.mcap').resolve())
+            w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            w.project=Project('P',[a,b]);w.project_path=root/'p.cortex.json';w.bag_infos={};w.timeline=None;w.missing_bags=[a,b];w.refresh_topics()
+            w.select_bag_in_tree(a);w.move_selected(1);self.assertEqual(w.project.bags,[b,a]);self.assertIsNone(w.timeline)
+            w.select_bag_in_tree(b);w.remove_selected();self.assertEqual(w.project.bags,[a]);self.assertIsNone(w.timeline)
+    def test_add_paths_keeps_good_recordings_when_one_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json');w=Window(str(p),settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            good=str((root/'good.mcap').resolve());bad=str((root/'gone'/'bad.mcap').resolve());Path(good).touch()
+            info=BagInfo(good,0,1_000_000_000,{'/camera':IMAGE})
+            def fake(path):
+                if str(Path(path).resolve())==good:return info
+                raise FileNotFoundError(path)
+            with patch('cortex_perception.app.inspect_bag',side_effect=fake),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                w.add_paths([good,bad])
+            self.assertIn(good,w.project.bags);self.assertNotIn(bad,w.project.bags);self.assertEqual([x.path for x in w.timeline.bags],[good]);self.assertEqual(warning.call_count,1)
+            before=list(w.project.bags)
+            with patch('cortex_perception.app.inspect_bag',side_effect=FileNotFoundError),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                w.add_paths([str((root/'gone2.mcap').resolve())])
+            self.assertEqual(w.project.bags,before);self.assertEqual(warning.call_count,1)
+
+    def test_unmounted_drive_keeps_saved_choices_and_recording_can_return(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json');bag=str((root/'run.mcap').resolve());save_project(p,Project('Survey',[bag],'/camera','/cloud',500))
+            w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            with patch('cortex_perception.app.inspect_bag',side_effect=FileNotFoundError),patch.object(QtWidgets.QMessageBox,'warning'):w.open_project_path(str(p))
+            w.save();saved=load_project(p);self.assertEqual((saved.bags,saved.image_topic,saved.cloud_topic,saved.cursor_ns),([bag],'/camera','/cloud',500))
+            with patch('cortex_perception.app.inspect_bag',return_value=BagInfo(bag,0,1000,{'/camera':IMAGE,'/cloud':CLOUD})):w.add_paths([bag])
+            self.assertEqual(w.project.bags,[bag]);self.assertEqual(w.missing_bags,[]);self.assertEqual(w.cursor,500);self.assertEqual(w.image_topic.currentText(),'/camera')
+
+class PanelBugTests(unittest.TestCase):
+    def test_dataset_refresh_restores_topics_and_cursor(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            bag=BagInfo('/data/a.mcap',0,2_000_000_000,{'/camera_a':IMAGE,'/camera_b':IMAGE,'/cloud':CLOUD})
+            w.project=Project('P');w.project_path=root/'p.cortex.json';w.project.image_topic='/camera_a';w.project.cloud_topic='/cloud';w.timeline=SequenceTimeline([bag]);w.cursor=0
+            panel=w.lidar_camera_page;panel.refresh()
+            pairs=[{'sample_source':bag.path,'sample_record_ns':1_000_000_000,'image_source':bag.path,'image_record_ns':1_000_000_000,'cloud_source':bag.path,'cloud_record_ns':1_000_000_000}]
+            manifest={'version':1,'camera_topic':'/camera_b','cloud_topic':'/cloud','max_skew_ns':50_000_000,'pairs':pairs}
+            with patch.object(panel,'load_pair'):panel.set_dataset(root/'dataset',manifest)
+            panel.camera.setCurrentText('/camera_a');panel.cursor=0
+            panel.refresh()
+            self.assertEqual(panel.camera.currentText(),'/camera_b');self.assertEqual(panel.cloud.currentText(),'/cloud');self.assertEqual(panel.cursor,1_000_000_000)
+            other=BagInfo('/data/other.mcap',0,1_000_000_000,{'/cloud':CLOUD});w.timeline=SequenceTimeline([other])
+            panel.refresh()
+            self.assertIsNone(panel.dataset);self.assertIn('no longer',panel.status.text())
+    def test_deleting_a_folder_clears_panels_inside_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=create_project_scaffold(root/'Survey.cortex.json');w=Window(str(p),settings(root));self.addCleanup(w.close)
+            folder=p.parent/'datasets';folder.mkdir();w.camera_page.directory=folder/'cam';w.lidar_camera_page.dataset_dir=folder
+            with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.Yes),patch.object(QtCore.QFile,'moveToTrash',return_value=(True,'trash')):
+                w.delete_project_path(folder)
+            self.assertIsNone(w.camera_page.directory);self.assertIsNone(w.lidar_camera_page.dataset_dir)
+    def test_unreadable_frame_replaces_both_image_views(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);panel=w.camera_page
+            directory=root/'cam';directory.mkdir();panel.directory=directory;panel.manifest={'frames':[{'filename':'gone.jpg'}]}
+            image=QtGui.QImage(4,4,QtGui.QImage.Format_RGB888);image.fill(QtGui.QColor('green'))
+            panel.labels[0].set_image(image);panel.labels[1].set_image(image)
+            panel.select(0)
+            for label in panel.labels:self.assertIsNone(label.image);self.assertEqual(label.text(),'Image unavailable')
+    def test_rgb_projection_requires_solved_result_and_intrinsics(self):
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);panel=w.lidar_camera_page
+            panel.intrinsics=None;panel.result=None;panel.update_rgb();self.assertFalse(panel.rgb.isEnabled());self.assertTrue(panel.rgb.toolTip())
+            panel.intrinsics=('K','D',(640,480));panel.update_rgb();self.assertFalse(panel.rgb.isEnabled())
+            panel.result={'rotation':None};panel.update_rgb();self.assertTrue(panel.rgb.isEnabled());self.assertEqual(panel.rgb.toolTip(),'')
+            panel.result=None;panel.update_rgb();self.assertFalse(panel.rgb.isEnabled())
