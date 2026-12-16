@@ -335,3 +335,70 @@ class BatchFourTests(unittest.TestCase):
             with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.Yes),patch.object(QtWidgets.QMessageBox,'information'):
                 panel.solve()
             self.assertTrue((folder/'experimental_extrinsics.json').exists());self.assertEqual(panel.result['pair_count'],3)
+
+class BatchFiveTests(unittest.TestCase):
+    def panel(self,root,image_size=(60,40),intrinsics_size=(60,40)):
+        import numpy as np
+        from types import SimpleNamespace
+        w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;w.project=Project('P');w.project_path=root/'p.cortex.json';panel=w.lidar_camera_page
+        K=np.array([[80.,0,30],[0,80,20],[0,0,1.]],np.float32);D=np.array([-.1,.01,0,0,0.],np.float32)
+        image=np.zeros((image_size[1],image_size[0],3),np.uint8)
+        panel.pair=(SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000),SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000),image,'/camera','/cloud');panel.key='k';panel.reviews={};panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32)
+        panel.intrinsics=(K,D,intrinsics_size);panel.sync_intrinsics()
+        return panel,K,D
+    def test_rectify_checkbox_defaults_and_enables_with_intrinsics(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);panel=w.lidar_camera_page
+            self.assertTrue(panel.rectify.isChecked());self.assertFalse(panel.rectify.isEnabled());self.assertEqual(panel.rectify.toolTip(),'Load camera intrinsics to straighten the image.')
+            panel.intrinsics=(np.eye(3),np.zeros(5),(60,40));panel.sync_intrinsics()
+            self.assertTrue(panel.rectify.isEnabled());self.assertEqual(panel.rectify.toolTip(),'Remove lens distortion from the image. The board is still detected on the original pixels.')
+            panel.rectify.setChecked(False);panel.clear_intrinsics();self.assertFalse(panel.rectify.isChecked());self.assertFalse(panel.rectify.isEnabled())
+            panel.intrinsics=(np.eye(3),np.zeros(5),(60,40));panel.rectify.setChecked(True);panel.sync_intrinsics();panel.reset()
+            self.assertTrue(panel.rectify.isChecked());self.assertFalse(panel.rectify.isEnabled())
+    def test_caption_shows_rectified_and_returns_to_camera(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,_,_=self.panel(Path(d));panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified')
+            panel.rectify.setChecked(False);self.assertEqual(panel.caption.text(),'Camera')
+            panel.rectify.setChecked(True);self.assertEqual(panel.caption.text(),'Camera · rectified')
+            panel.manual_mode();self.assertEqual(panel.caption.text(),'Camera');panel.reset();self.assertEqual(panel.caption.text(),'Camera')
+    def test_set_dataset_clears_the_caption(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);panel,_,_=self.panel(root);panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified')
+            bag=BagInfo('/data/a.mcap',0,1_000_000_000,{'/camera':IMAGE,'/cloud':CLOUD});panel.window.timeline=SequenceTimeline([bag]);panel.camera.addItems(['/camera']);panel.cloud.addItems(['/cloud'])
+            pairs=[{'sample_source':'/data/a.mcap','sample_record_ns':0,'image_source':'/data/a.mcap','image_record_ns':1,'cloud_source':'/data/a.mcap','cloud_record_ns':2}]
+            with patch.object(panel,'open_dataset_pair'):panel.set_dataset(root/'ds',{'version':1,'camera_topic':'/camera','cloud_topic':'/cloud','max_skew_ns':50_000_000,'pairs':pairs})
+            self.assertEqual(panel.caption.text(),'Camera')
+    def test_pose_is_identical_with_the_box_on_and_off(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,K,D=self.panel(Path(d));pose={'corners':[[10.,10.],[20.,20.]],'corner_count':2,'reprojection_rms_px':.1,'camera_normal':[0,0,1.],'rvec':[0.,0,0.],'tvec':[0.,0,1.]}
+            with patch('cortex_perception.lidar_camera_panel.camera_board_pose',return_value=pose) as find:
+                panel.rectify.blockSignals(True);panel.rectify.setChecked(False);panel.rectify.blockSignals(False);panel.analyze_camera();off=panel.pose
+                panel.rectify.blockSignals(True);panel.rectify.setChecked(True);panel.rectify.blockSignals(False);panel.analyze_camera();on=panel.pose
+            self.assertEqual(on,off)
+            for call in find.call_args_list:
+                self.assertIs(call.args[0],panel.pair[2]);np.testing.assert_array_equal(call.args[2],K);np.testing.assert_array_equal(call.args[3],D)
+    def test_toggle_keeps_selection_fit_and_result(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,_,_=self.panel(Path(d));selection=np.array([True,False]);fit={'inliers':np.array([True,False]),'rms_m':.001,'extent_m':np.array([.4,.28])};result={'rotation':np.eye(3),'translation_m':np.zeros(3)}
+            panel.selection=selection;panel.fit=fit;panel.result=result
+            with patch('cortex_perception.lidar_camera_panel.camera_board_pose',side_effect=ValueError('not detected')):
+                panel.rectify.setChecked(False);panel.rectify.setChecked(True)
+            self.assertIs(panel.selection,selection);self.assertIs(panel.fit,fit);self.assertIs(panel.result,result)
+    def test_size_mismatch_shows_the_raw_image(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,_,_=self.panel(Path(d),intrinsics_size=(80,40))
+            with patch('cortex_perception.lidar_camera_panel.rectify_image') as rectify:panel.analyze_camera()
+            rectify.assert_not_called();self.assertEqual(panel.caption.text(),'Camera');self.assertIn('Image resolution differs from camera intrinsics',panel.status.text())
+    def test_colouring_uses_the_rectified_image_and_zero_distortion(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,K,D=self.panel(Path(d));panel.result={'rotation':np.eye(3),'translation_m':np.zeros(3)}
+            panel.rgb.blockSignals(True);panel.rgb.setChecked(True);panel.rgb.blockSignals(False)
+            colors=np.ones((2,4),np.float32)
+            with patch('cortex_perception.lidar_camera_panel.colorize_cloud',return_value=(colors,np.ones(2,bool))) as colorize:
+                panel.draw_cloud();self.assertIsNot(colorize.call_args.args[1],panel.pair[2]);np.testing.assert_array_equal(colorize.call_args.args[5],np.zeros(5))
+                panel.rectify.blockSignals(True);panel.rectify.setChecked(False);panel.rectify.blockSignals(False);panel.draw_cloud()
+                self.assertIs(colorize.call_args.args[1],panel.pair[2]);np.testing.assert_array_equal(colorize.call_args.args[5],D)
