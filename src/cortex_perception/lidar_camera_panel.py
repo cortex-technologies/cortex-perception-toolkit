@@ -18,7 +18,8 @@ from .dataset_ui import confirm_resample
 from .lidar_camera_dataset import sample_pairs, load_pairs
 from .lidar_camera_core import fit_plane, screen_rectangle_mask, serialize_plane, restore_plane, colorize_cloud
 
-SELECT_HINT='Point cloud · Shift-drag over the board to select it'
+SELECT_HINT='Point cloud · nothing selected'
+MOUSE_HINT='<b>To select the board: hold Shift and drag with the left mouse button.</b> Repeat from another angle to narrow the selection.<br>Left-drag rotates · middle-drag pans · scroll zooms · double-click resets the view'
 
 class LidarCameraPanel(QtWidgets.QWidget):
     def __init__(self,window):
@@ -32,7 +33,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.fit_button=QtWidgets.QPushButton('Fit plane');self.fit_button.setToolTip('Fit a plane to the selected points (F)');self.fit_button.clicked.connect(self.fit_selected);self.fit_button.setEnabled(False)
         self.clear_button=QtWidgets.QPushButton('Clear');self.clear_button.setToolTip('Clear the selection (C)');self.clear_button.clicked.connect(self.clear_selection)
         head=QtWidgets.QHBoxLayout();head.setContentsMargins(0,0,12,0);head.setSpacing(8);head.addWidget(self.metrics,1);head.addWidget(self.clear_button);head.addWidget(self.fit_button)
-        self.view=CloudView(selectable=True,point_size=3);self.view.rectangle_selected.connect(self.select_rectangle);split.addWidget(view_column(head,self.view));split.setSizes([600,800])
+        self.view=CloudView(selectable=True,point_size=3);self.view.rectangle_selected.connect(self.select_rectangle);column=view_column(head,self.view);self.hint=QtWidgets.QLabel(MOUSE_HINT);self.hint.setObjectName('hint');self.hint.setWordWrap(True);column.layout().addWidget(self.hint);split.addWidget(column);split.setSizes([600,800])
         body.addWidget(split,1)
         self.camera=QtWidgets.QComboBox();self.cloud=QtWidgets.QComboBox()
         self.boards=BoardFields(self);self.kind=self.boards.kind;self.cols=self.boards.cols;self.rows=self.boards.rows;self.square=self.boards.square;self.marker=self.boards.marker;self.dictionary=self.boards.dictionary
@@ -51,13 +52,14 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.saved=QtWidgets.QComboBox();self.saved.setMinimumContentsLength(15);self.saved.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);self.saved.activated.connect(self.open_saved)
         inspector=Inspector();self.inspector=inspector
         inspector.section('Dataset')
-        inspector.field('Camera',self.camera);inspector.field('LiDAR',self.cloud);inspector.field('Max skew',self.skew);inspector.field('Sample rate',self.sample_rate)
+        inspector.field('Camera',self.camera,lambda:self.window.project.image_topic if self.window.project else None);inspector.field('LiDAR',self.cloud,lambda:self.window.project.cloud_topic if self.window.project else None);inspector.field('Max skew',self.skew,50);inspector.field('Sample rate',self.sample_rate,.5)
         inspector.row(self.sample_button,self.dataset_button);inspector.add(self.manual_button)
         inspector.section('Target')
-        for label,widget in self.boards.fields():inspector.field(label,widget)
-        inspector.field('Plane fit',self.threshold)
+        for (label,widget),default in zip(self.boards.fields(),self.boards.defaults()):inspector.field(label,widget,default)
+        self.boards.changed.connect(inspector.sync_resets)
+        inspector.field('Plane fit',self.threshold,.025)
         inspector.section('Camera intrinsics');inspector.add(self.intrinsic_button);inspector.add(self.intrinsic_label)
-        inspector.section('Transform');inspector.add(self.solve_button);inspector.add(self.kept_label);inspector.add(self.rgb);inspector.field('Color',self.cloud_mode);inspector.field('Reviewed',self.saved)
+        inspector.section('Transform');inspector.add(self.solve_button);inspector.add(self.kept_label);inspector.add(self.rgb);inspector.field('Color',self.cloud_mode,'Gray');inspector.field('Reviewed',self.saved)
         inspector.finish();body.addWidget(inspector)
         controls=QtWidgets.QHBoxLayout();controls.setContentsMargins(12,8,12,8);controls.setSpacing(8);outer.addLayout(controls)
         self.prev=QtWidgets.QToolButton();self.prev.setIcon(theme.icon('step-back'));self.prev.clicked.connect(lambda:self.step(-500_000_000));controls.addWidget(self.prev)

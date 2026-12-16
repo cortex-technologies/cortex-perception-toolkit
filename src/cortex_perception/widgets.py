@@ -38,23 +38,55 @@ class ElidedLabel(QtWidgets.QLabel):
 def caption(text):
     label=ElidedLabel(text);label.setObjectName('secondary');label.setFixedHeight(36);label.setContentsMargins(12,0,12,0);label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);return label
 
+class ResetButton(QtWidgets.QToolButton):
+    """Sits beside an input and appears only while its value differs from the default.
+
+    default is a value, or a callable when it depends on something else; None means there is nothing to reset to.
+    """
+    def __init__(self,widget,default):
+        super().__init__();self.widget=widget;self.default=default;self.setObjectName('reset');self.setFixedSize(24,24);self.setIcon(theme.icon('reset',theme.SECONDARY,14));self.setIconSize(QtCore.QSize(14,14))
+        policy=self.sizePolicy();policy.setRetainSizeWhenHidden(True);self.setSizePolicy(policy);self.hide()
+        self.is_combo=isinstance(widget,QtWidgets.QComboBox);(widget.currentTextChanged if self.is_combo else widget.valueChanged).connect(lambda *_:self.sync())
+        widget.installEventFilter(self);self.clicked.connect(self.reset)
+    def default_value(self):
+        value=self.default() if callable(self.default) else self.default
+        return None if value is None or (self.is_combo and self.widget.findText(value)<0) else value
+    def changed(self):
+        value=self.default_value()
+        if value is None:return False
+        return self.widget.currentText()!=value if self.is_combo else abs(self.widget.value()-value)>1e-9
+    def sync(self):
+        changed=self.widget.isEnabled() and self.changed()
+        if changed:text=self.default_value() if self.is_combo else self.widget.textFromValue(self.default_value())+self.widget.suffix();self.setToolTip(f'Reset to {text}');self.setAccessibleName(self.toolTip())
+        self.setVisible(changed)
+    def reset(self):
+        value=self.default_value()
+        if value is None:return
+        self.widget.setFocus();self.widget.setCurrentText(value) if self.is_combo else self.widget.setValue(value)
+    def eventFilter(self,watched,event):
+        if event.type() in (QtCore.QEvent.EnabledChange,QtCore.QEvent.Show):self.sync()
+        return False
+
 class Inspector(QtWidgets.QFrame):
     """Fixed side panel: one scrollable column of labelled rows."""
     def __init__(self,parent=None):
-        super().__init__(parent);self.setObjectName('inspector');self.setFixedWidth(320)
+        super().__init__(parent);self.setObjectName('inspector');self.setFixedWidth(348)
         outer=QtWidgets.QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
         self.scroll=QtWidgets.QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);outer.addWidget(self.scroll)
         body=QtWidgets.QWidget();self.scroll.setWidget(body);self.vbox=QtWidgets.QVBoxLayout(body);self.vbox.setContentsMargins(16,16,16,48);self.vbox.setSpacing(8)
-        self.sections=0
+        self.sections=0;self.resets=[]
     def fit(self,widget):
         policy=widget.sizePolicy();policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored);widget.setSizePolicy(policy);return widget
     def section(self,title):
         if self.sections:self.vbox.addSpacing(16)
         self.sections+=1
         label=QtWidgets.QLabel(title);label.setObjectName('section');self.vbox.addWidget(label);return label
-    def field(self,label,widget):
+    def field(self,label,widget,default=None):
+        """A labelled input; with a default it also gets a reset button."""
         row=QtWidgets.QHBoxLayout();row.setSpacing(8)
         text=QtWidgets.QLabel(label);text.setObjectName('field');text.setFixedWidth(84);row.addWidget(text);row.addWidget(self.fit(widget),1)
+        if default is not None:reset=ResetButton(widget,default);self.resets.append(reset);row.addWidget(reset)
+        else:row.addSpacing(32)
         self.vbox.addLayout(row);return row
     def row(self,*widgets):
         row=QtWidgets.QHBoxLayout();row.setSpacing(8)
@@ -62,6 +94,8 @@ class Inspector(QtWidgets.QFrame):
         self.vbox.addLayout(row);return row
     def add(self,widget):self.vbox.addWidget(self.fit(widget))
     def finish(self):self.vbox.addStretch(1)
+    def sync_resets(self):
+        for reset in self.resets:reset.sync()
 
 class ImageView(QtWidgets.QLabel):
     def __init__(self,text='',parent=None):
@@ -84,6 +118,7 @@ class ImageView(QtWidgets.QLabel):
 
 class BoardFields(QtCore.QObject):
     changed=QtCore.pyqtSignal()
+    COUNTS={'checkerboard':(9,6),'charuco':(10,7)}  # inner corners, squares
     LABELS=('Target','Columns','Rows','Square','Marker','Dictionary')
     def __init__(self,parent=None):
         super().__init__(parent);self._blocked=False
@@ -102,7 +137,10 @@ class BoardFields(QtCore.QObject):
         if not self._blocked:self.changed.emit()
     def _kind_changed(self,kind):
         self.marker.setEnabled(kind=='charuco');self.dictionary.setEnabled(kind=='charuco')
-        self.cols.setValue(10 if kind=='charuco' else 9);self.rows.setValue(7 if kind=='charuco' else 6)
+        self.cols.setValue(self.COUNTS[kind][0]);self.rows.setValue(self.COUNTS[kind][1])
+    def defaults(self):
+        """Reset values in the order of fields(); the counts follow the selected target."""
+        return ('checkerboard',lambda:self.COUNTS[self.kind.currentText()][0],lambda:self.COUNTS[self.kind.currentText()][1],.04,.015,'DICT_6X6_250')
     def fields(self,labels=LABELS):
         return [(labels[i],widget) for i,widget in enumerate((self.kind,self.cols,self.rows,self.square,self.marker,self.dictionary))]
     def board(self):return Board(self.kind.currentText(),self.cols.value(),self.rows.value(),self.square.value(),self.marker.value(),self.dictionary.currentText())
