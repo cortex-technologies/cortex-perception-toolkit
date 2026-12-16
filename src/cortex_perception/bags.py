@@ -1,8 +1,10 @@
-"""Read-only access to rosbag2 sources; ROS imports are deferred until used."""
+"""Read-only access to recorded ROS messages without a ROS installation."""
 from dataclasses import dataclass
 from pathlib import Path
 import cv2
 import numpy as np
+from rosbags.highlevel import AnyReader
+from rosbags.typesys import Stores, get_typestore
 from .timeline import BagInfo, Timeline
 
 @dataclass
@@ -23,16 +25,26 @@ def select_pair(images,clouds,cursor_ns,max_skew_ns):
     return (image if abs(image.header_ns-cloud.header_ns)<=max_skew_ns else None),cloud
 
 
+def open_bag(path):
+    return AnyReader([Path(path)], default_typestore=get_typestore(Stores.ROS2_JAZZY))
+
+
 def inspect_bag(path):
-    import rosbag2_py
     path=Path(path).resolve()
     if not path.exists():raise FileNotFoundError(path)
-    if path.is_file() and path.suffix!='.mcap':raise ValueError('Choose an MCAP file or rosbag2 directory')
-    storage='mcap' if path.is_file() else ''
-    meta=rosbag2_py.Info().read_metadata(str(path),storage)
-    start=meta.starting_time.nanoseconds;duration=meta.duration.nanoseconds
-    topics={t.topic_metadata.name:t.topic_metadata.type for t in meta.topics_with_message_count if t.message_count>0}
-    return BagInfo(str(path),start,start+duration,topics)
+    if path.is_file() and path.suffix.lower() not in ('.mcap','.db3'):raise ValueError('Choose an MCAP file or rosbag2 directory')
+    with open_bag(path) as reader:
+        topics={connection.topic:connection.msgtype for connection in reader.connections if connection.msgcount>0}
+        return BagInfo(str(path),reader.start_time,max(reader.start_time,reader.end_time-1),topics)
+
+
+def iter_bag_messages(path,topics,start=None,stop=None):
+    """Yield deserialized messages in record-time order; stop is exclusive."""
+    with open_bag(path) as reader:
+        connections=[c for c in reader.connections if c.topic in topics]
+        if not connections:return
+        for connection,timestamp,data in reader.messages(connections=connections,start=start,stop=stop):
+            yield connection.topic,timestamp,reader.deserialize(data,connection.msgtype)
 
 
 def stamp(message):
@@ -42,22 +54,16 @@ def stamp(message):
 
 
 def read_window(timeline,cursor_ns,image_topic,cloud_topic,window_ns=350_000_000,max_skew_ns=50_000_000):
-    import rosbag2_py
-    from rclpy.serialization import deserialize_message
-    from sensor_msgs.msg import CompressedImage, Image, PointCloud2
-    kinds={'sensor_msgs/msg/CompressedImage':CompressedImage,'sensor_msgs/msg/Image':Image,'sensor_msgs/msg/PointCloud2':PointCloud2}
+    kinds={'sensor_msgs/msg/CompressedImage','sensor_msgs/msg/Image','sensor_msgs/msg/PointCloud2'}
     images=[];clouds=[]
+    if hasattr(timeline,'resolve'):
+        bag,cursor_ns=timeline.resolve(cursor_ns);timeline=Timeline([bag])
     if not timeline.overlapping(cursor_ns):return None,None
     for bag in timeline.overlapping(cursor_ns,window_ns):
         topics=[x for x in (image_topic,cloud_topic) if x and x in bag.topics and bag.topics[x] in kinds]
         if not topics:continue
-        reader=rosbag2_py.SequentialReader()
-        reader.open(rosbag2_py.StorageOptions(uri=bag.path,storage_id='mcap' if Path(bag.path).is_file() else ''),rosbag2_py.ConverterOptions('cdr','cdr'))
-        reader.set_filter(rosbag2_py.StorageFilter(topics=topics));reader.seek(max(bag.start_ns,cursor_ns-window_ns))
-        while reader.has_next():
-            topic,data,record_ns=reader.read_next()
-            if record_ns>cursor_ns+window_ns:break
-            m=deserialize_message(data,kinds[bag.topics[topic]]);record=TimedMessage(record_ns,stamp(m),m,bag.path)
+        for topic,record_ns,message in iter_bag_messages(bag.path,topics,max(bag.start_ns,cursor_ns-window_ns),cursor_ns+window_ns+1):
+            record=TimedMessage(record_ns,stamp(message),message,bag.path)
             if topic==image_topic:images.append(record)
             if topic==cloud_topic:clouds.append(record)
     return select_pair(images,clouds,cursor_ns,max_skew_ns)
@@ -76,10 +82,23 @@ def decode_image(message):
 
 
 def decode_cloud(message):
-    from sensor_msgs_py import point_cloud2
-    available={f.name for f in message.fields};fields=['x','y','z']+(['intensity'] if 'intensity' in available else [])
-    raw=point_cloud2.read_points(message,field_names=fields,skip_nans=False);xyz=np.column_stack([raw[n] for n in ('x','y','z')]);finite=np.isfinite(xyz).all(axis=1);xyz=xyz[finite].astype(np.float32)
-    values=np.asarray(raw['intensity'][finite],dtype=np.float32) if 'intensity' in fields else xyz[:,2]
+    types={1:'i1',2:'u1',3:'i2',4:'u2',5:'i4',6:'u4',7:'f4',8:'f8'}
+    fields={f.name:f for f in message.fields}
+    if not all(name in fields for name in ('x','y','z')):raise ValueError('Point cloud must contain XYZ fields')
+    names=['x','y','z']+(['intensity'] if 'intensity' in fields else [])
+    endian='>' if message.is_bigendian else '<';formats=[];offsets=[]
+    for name in names:
+        field=fields[name]
+        if field.datatype not in types or field.count != 1:raise ValueError(f'Unsupported point field {name}')
+        dtype=np.dtype(endian+types[field.datatype]);offset=int(field.offset)
+        if offset<0 or offset+dtype.itemsize>message.point_step:raise ValueError(f'Invalid point field offset for {name}')
+        formats.append(dtype);offsets.append(offset)
+    if message.row_step < message.width*message.point_step:raise ValueError('Invalid point cloud row stride')
+    if len(message.data)<message.row_step*message.height:raise ValueError('Point cloud data is truncated')
+    dtype=np.dtype({'names':names,'formats':formats,'offsets':offsets,'itemsize':message.point_step})
+    raw=np.ndarray((message.height,message.width),dtype=dtype,buffer=message.data,strides=(message.row_step,message.point_step))
+    xyz=np.column_stack([raw[n].ravel() for n in ('x','y','z')]);finite=np.isfinite(xyz).all(axis=1);xyz=xyz[finite].astype(np.float32)
+    values=np.asarray(raw['intensity'].ravel()[finite],dtype=np.float32) if 'intensity' in fields else xyz[:,2]
     colors=np.ones((len(xyz),4),dtype=np.float32);good=np.isfinite(values)
     if good.any():
         lo,hi=np.percentile(values[good],[2,98]);v=np.zeros(len(values),np.float32);v[good]=np.clip((values[good]-lo)/max(hi-lo,1e-6),0,1);colors[:,:3]=(.15+.85*v)[:,None]
