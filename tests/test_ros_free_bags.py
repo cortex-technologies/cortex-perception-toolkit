@@ -44,3 +44,22 @@ class RosFreeCloudTests(unittest.TestCase):
                 info=inspect_bag(source);im,pc=read_window(SequenceTimeline([info]),0,'/camera','/cloud')
                 self.assertIsNotNone(im);self.assertIsNotNone(pc)
                 np.testing.assert_array_equal(decode_image(im.message),[[[0,0,255]]]);np.testing.assert_array_equal(decode_cloud(pc.message)[0],[[1,2,3]])
+
+class SharedReaderTests(unittest.TestCase):
+    def test_reader_is_reused_evicted_and_dropped_after_errors(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock,patch
+        from cortex_perception import bags
+        bags.close_readers();self.addCleanup(bags.close_readers)
+        with tempfile.TemporaryDirectory() as d,patch.object(bags,'open_bag',side_effect=lambda p:MagicMock(path=str(p))) as opened:
+            paths=[Path(d)/str(i) for i in range(bags.MAX_OPEN_READERS+1)]
+            for p in paths:p.touch()
+            with bags.shared_reader(paths[0]) as first:pass
+            with bags.shared_reader(paths[0]) as again:self.assertIs(first,again)
+            with self.assertRaises(RuntimeError):
+                with bags.shared_reader(paths[0]):raise RuntimeError
+            first.close.assert_called_once()
+            for p in paths:
+                with bags.shared_reader(p):pass
+            self.assertEqual(len(bags._readers),bags.MAX_OPEN_READERS);self.assertEqual(opened.call_count,len(paths)+1)

@@ -50,7 +50,7 @@ def create_project_scaffold(selected_path):
     root.mkdir(exist_ok=False)
     created=[]
     try:
-        for directory in ('bags','camera_calibration','images','pointclouds'):
+        for directory in ('bags','camera_calibration','lidar_camera_calibration','images','pointclouds'):
             child=root/directory;child.mkdir();created.append(child)
         project_path=root/(name+'.cortex.json');save_project(project_path,Project(name))
         return project_path

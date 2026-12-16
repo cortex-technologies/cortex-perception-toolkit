@@ -1,6 +1,12 @@
 """Time ranges in bag-recording time, not sensor header time."""
 from dataclasses import dataclass
 
+IMAGE_TYPES=('sensor_msgs/msg/Image','sensor_msgs/msg/CompressedImage')
+CLOUD_TYPES=('sensor_msgs/msg/PointCloud2',)
+
+def topics_of(bags,types):
+    return sorted({name for bag in bags for name,typ in bag.topics.items() if typ in types})
+
 @dataclass(frozen=True)
 class BagInfo:
     path: str

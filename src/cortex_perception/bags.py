@@ -1,6 +1,9 @@
 """Read-only access to recorded ROS messages without a ROS installation."""
+from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 import cv2
 import numpy as np
 from rosbags.highlevel import AnyReader
@@ -27,6 +30,33 @@ def select_pair(images,clouds,cursor_ns,max_skew_ns):
 
 def open_bag(path):
     return AnyReader([Path(path)], default_typestore=get_typestore(Stores.ROS2_JAZZY))
+
+
+# Opening a recording costs far more than reading one window from it, so browsing keeps a few readers open.
+CLOUD_REACH_NS=80_000_000
+_readers=OrderedDict();_readers_lock=threading.Lock();MAX_OPEN_READERS=4
+
+
+@contextmanager
+def shared_reader(path):
+    """Exclusive use of a cached reader; reopened if the recording changed on disk."""
+    path=Path(path)
+    with _readers_lock:
+        key=str(path);signature=path.stat().st_mtime_ns;entry=_readers.pop(key,None)
+        if entry and entry[0]!=signature:entry[1].close();entry=None
+        if entry is None:
+            reader=open_bag(path);reader.open();entry=(signature,reader)
+        _readers[key]=entry
+        while len(_readers)>MAX_OPEN_READERS:_readers.popitem(last=False)[1][1].close()
+        try:yield entry[1]
+        except Exception:
+            _readers.pop(key,None);entry[1].close();raise
+
+
+def close_readers():
+    """Release cached file handles, for example so a drive can be unmounted."""
+    with _readers_lock:
+        while _readers:_readers.popitem()[1][1].close()
 
 
 def inspect_bag(path):
@@ -60,12 +90,18 @@ def read_window(timeline,cursor_ns,image_topic,cloud_topic,window_ns=350_000_000
         bag,cursor_ns=timeline.resolve(cursor_ns);timeline=Timeline([bag])
     if not timeline.overlapping(cursor_ns):return None,None
     for bag in timeline.overlapping(cursor_ns,window_ns):
-        topics=[x for x in (image_topic,cloud_topic) if x and x in bag.topics and bag.topics[x] in kinds]
-        if not topics:continue
-        for topic,record_ns,message in iter_bag_messages(bag.path,topics,max(bag.start_ns,cursor_ns-window_ns),cursor_ns+window_ns+1):
-            record=TimedMessage(record_ns,stamp(message),message,bag.path)
-            if topic==image_topic:images.append(record)
-            if topic==cloud_topic:clouds.append(record)
+        if not any(bag.topics.get(t) in kinds for t in (image_topic,cloud_topic)):continue
+        with shared_reader(bag.path) as reader:
+            def messages(topic,reach):
+                connections=[c for c in reader.connections if c.topic==topic and c.msgtype in kinds]
+                return reader.messages(connections=connections,start=max(bag.start_ns,cursor_ns-reach),stop=cursor_ns+reach+1) if connections else ()
+            # Clouds are several MB each: look close to the cursor first, and deserialize only the nearest one.
+            for reach in sorted({min(CLOUD_REACH_NS,window_ns),window_ns}):
+                nearest=min(messages(cloud_topic,reach),key=lambda m:abs(m[1]-cursor_ns),default=None)
+                if nearest:
+                    connection,record_ns,data=nearest;message=reader.deserialize(data,connection.msgtype);clouds.append(TimedMessage(record_ns,stamp(message),message,bag.path));break
+            for connection,record_ns,data in messages(image_topic,window_ns):
+                message=reader.deserialize(data,connection.msgtype);images.append(TimedMessage(record_ns,stamp(message),message,bag.path))
     return select_pair(images,clouds,cursor_ns,max_skew_ns)
 
 
