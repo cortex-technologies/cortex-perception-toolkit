@@ -241,12 +241,12 @@ class BatchThreeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             w=Window(settings=settings(Path(d)));self.addCleanup(w.close);w.show();w.show_lidar_camera_calibration();app.processEvents()
             panel=w.lidar_camera_page
-            self.assertTrue(panel.hint.isVisible());self.assertIn('Shift',panel.hint.text());self.assertIn('left mouse button',panel.hint.text())
+            self.assertTrue(panel.hint.isVisible());self.assertIn('Shift',panel.hint.text());self.assertIn('left-drag selects',panel.hint.text())
             panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32)
             panel.selection=np.array([True,False]);panel.draw_cloud()
-            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),MOUSE_HINT)
+            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),f'<b>Open a dataset or load a pair to begin.</b><br>{MOUSE_HINT}')
             panel.clear_selection()
-            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),MOUSE_HINT)
+            self.assertTrue(panel.hint.isVisible());self.assertEqual(panel.hint.text(),f'<b>Open a dataset or load a pair to begin.</b><br>{MOUSE_HINT}')
     def test_clear_intrinsics_resets_state_and_keeps_reviews(self):
         import numpy as np
         from types import SimpleNamespace
@@ -256,7 +256,7 @@ class BatchThreeTests(unittest.TestCase):
             folder=root/'lidar_camera_calibration';folder.mkdir();review=folder/'reviews.json';saved=b'{"version":1,"pairs":{"a":{"decision":"keep"}}}\n';review.write_bytes(saved)
             im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
             panel.pair=(im,pc,np.zeros((20,20,3),np.uint8),'/camera','/cloud');panel.key='a';panel.reviews={'a':{'decision':'keep'}};panel.review_path=review
-            panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32);panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.pose={};panel.update_keep();self.assertTrue(panel.keep_button.isEnabled())
+            panel.xyz=np.zeros((2,3),np.float32);panel.colors=np.ones((2,4),np.float32);panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.pose={};panel.review_changed=True;panel.update_keep();self.assertTrue(panel.keep_button.isEnabled())
             panel.intrinsics=('K','D',(20,20));panel.intrinsics_path=str(root/'cam.yaml');panel.intrinsics_hash='h';panel.rgb.setChecked(True);panel.result={'rotation':None};panel.intrinsic_label.setText('cam.yaml');panel.intrinsic_label.setToolTip(str(root/'cam.yaml'));panel.sync_intrinsics();self.assertFalse(panel.intrinsic_reset.isHidden())
             panel.worker=SimpleNamespace(isRunning=lambda:True);panel.sync_intrinsics();self.assertTrue(panel.intrinsic_reset.isHidden());panel.worker=None;panel.sync_intrinsics();self.assertFalse(panel.intrinsic_reset.isHidden())
             panel.clear_intrinsics()
@@ -517,3 +517,141 @@ class BatchSixTests(unittest.TestCase):
             with patch('cortex_perception.lidar_camera_panel.solve_reviews',return_value=result),patch.object(QtWidgets.QMessageBox,'information') as information:
                 panel.solve()
             text=information.call_args.args[2];self.assertIn('Matched board planes and side edges (edges from 2 of 3 pairs).',text);self.assertIn('4.0 mm',text);self.assertIn('Normal condition number: 4.5.',text)
+
+class ReviewModeTests(unittest.TestCase):
+    def panel(self,root):
+        w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;w.project=Project('P');w.project_path=root/'p.cortex.json'
+        return w,w.lidar_camera_page
+    def dataset(self,panel,root,decisions):
+        import json
+        from types import SimpleNamespace
+        source='a.mcap';directory=root/'lidar_camera_calibration'/'dataset';directory.mkdir(parents=True,exist_ok=True)
+        pairs=[{'sample_source':source,'sample_record_ns':100+i,'image_source':source,'image_record_ns':100+i,'cloud_source':source,'cloud_record_ns':200+i} for i in range(len(decisions))]
+        reviews={f'r{i}':{'decision':state,'source':source,'image_record_ns':100+i,'lidar_record_ns':200+i} for i,state in enumerate(decisions)}
+        (directory/'reviews.json').write_text(json.dumps({'version':1,'pairs':reviews}))
+        manifest={'version':1,'camera_topic':'/camera','cloud_topic':'/cloud','max_skew_ns':50_000_000,'pairs':pairs}
+        if panel.camera.findText('/camera')<0:panel.camera.addItem('/camera')
+        if panel.cloud.findText('/cloud')<0:panel.cloud.addItem('/cloud')
+        panel.window.timeline=SimpleNamespace(bags=[SimpleNamespace(path=source)])
+        return directory,manifest,reviews
+    def test_state_badge_words_note_and_reviewed_list(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from cortex_perception import theme
+        with tempfile.TemporaryDirectory() as d:
+            w,panel=self.panel(Path(d));self.assertEqual(panel.state_badge.text(),'')
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+            panel.pair=(im,pc,np.zeros((8,8,3),np.uint8),'/camera','/cloud');panel.key='k'
+            for state,word,color in (('keep','Kept',theme.STATE_COLORS['keep']),('reject','Rejected',theme.STATE_COLORS['reject']),('unreviewed','Unreviewed',theme.SECONDARY)):
+                panel.reviews={'k':{'decision':state,'note':'board cut off in the photo'}};panel.update_keep()
+                self.assertEqual(panel.state_badge.text(),word);self.assertEqual(panel.state_badge.toolTip(),'board cut off in the photo');self.assertIn(color,panel.state_badge.styleSheet())
+                panel.analyze_camera();self.assertTrue(panel.status.text().startswith(f'{word}: board cut off in the photo · camera 0.1 ms from LiDAR'))
+            panel.reviews={'k':{'decision':'reject','note':123}};panel.update_keep();self.assertEqual(panel.state_badge.toolTip(),'');panel.analyze_camera();self.assertTrue(panel.status.text().startswith('Rejected · camera'))
+            panel.reviews={'a':{'decision':'keep','image_record_ns':1},'b':{'decision':'reject','image_record_ns':2},'c':{'decision':'unreviewed','image_record_ns':3}};panel.refresh_saved()
+            items=[panel.saved.itemText(i).split(' · ')[0] for i in range(1,panel.saved.count())];self.assertEqual(items,['Kept','Rejected','Unreviewed'])
+    def test_each_next_step_message_and_constant_hint_height(self):
+        import numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            w,panel=self.panel(Path(d));w.resize(1600,950);w.sidebar.show();w.show();w.show_lidar_camera_calibration();app.processEvents()
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+            heights=[]
+            def check(message):
+                panel.update_keep();self.assertEqual(panel.next_step(),message);self.assertIn(f'<b>{message}</b>',panel.hint.text());self.assertIn(MOUSE_HINT,panel.hint.text());app.processEvents();heights.append(panel.hint.height())
+            panel.pair=None;check('Open a dataset or load a pair to begin.')
+            panel.pair=(im,pc,np.zeros((8,8,3),np.uint8),'/camera','/cloud');panel.key='k';panel.reviews={'k':{'decision':'unreviewed'}};panel.intrinsics=None;panel.pose=None;panel.selection=None;panel.fit=None;panel.review_changed=False
+            check('Next: load the camera intrinsics, so the board can be found in the photo.')
+            panel.intrinsics=('K','D',(60,40));panel.pose=None;check('The board was not found in this photo. Reject the pair (R) or check the target settings.')
+            saved=panel.reviews;panel.reviews={panel.key:{'decision':'reject'}};check('This pair is rejected. The board was not found in its photo.');panel.reviews=saved
+            panel.pose={};panel.reviews={'k':{'decision':'reject'}};panel.selection=None;check('This pair is rejected. To keep it, select the board and fit it.')
+            panel.reviews={'k':{'decision':'unreviewed'}};check('Next: hold Shift and drag a box around the board.')
+            panel.selection=np.array([True,False]);panel.fit=None;check('Next: press Fit plane (F), or drag another box to trim the selection.')
+            panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.reviews={'k':{'decision':'keep'}};panel.review_changed=True;check('Next: check that red covers only the board, then press Keep (K) to save it.')
+            panel.review_changed=False;check('Saved. Go to the next pair.')
+            self.assertEqual(len(set(heights)),1)
+    def test_keep_is_disabled_until_refit_and_shortcuts_respect_button_state(self):
+        import numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            w,panel=self.panel(Path(d))
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+            panel.pair=(im,pc,np.zeros((8,8,3),np.uint8),'/camera','/cloud');panel.key='k';panel.reviews={'k':{'decision':'keep'}}
+            panel.xyz=np.array([[0,0,0],[1,0,0],[0,1,0]],np.float32);panel.colors=np.ones((3,4),np.float32);panel.selection=np.array([True,True,False]);panel.fit={'inliers':np.array([True,False,False]),'rms_m':.001,'extent_m':(.1,.1)};panel.pose={};panel.intrinsics=('K','D',(60,40));panel.review_changed=False;panel.update_keep()
+            self.assertFalse(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Already kept.');self.assertEqual(panel.next_step(),'Saved. Go to the next pair.')
+            shortcuts={shortcut.key().toString():shortcut for shortcut in panel.findChildren(QtWidgets.QShortcut)}
+            with patch.object(panel,'decision') as decision:
+                shortcuts['K'].activated.emit();decision.assert_not_called()
+                panel.reviews={'k':{'decision':'reject'}};panel.update_keep();shortcuts['R'].activated.emit();decision.assert_not_called()
+                panel.reviews={'k':{'decision':'unreviewed'}};panel.update_keep();shortcuts['U'].activated.emit();decision.assert_not_called()
+                panel.reviews={'k':{'decision':'keep'}};panel.review_changed=True;panel.update_keep();shortcuts['R'].activated.emit();self.assertEqual(decision.call_args.args[0],'reject')
+            with patch('cortex_perception.lidar_camera_panel.fit_plane',return_value={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array([.1,.1]),'inliers':np.array([True,False])}),patch.object(panel.view,'set_cloud'):
+                panel.review_changed=False;panel.fit_selected()
+            self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Save the new fit (K)');self.assertEqual(panel.next_step(),'Next: check that red covers only the board, then press Keep (K) to save it.')
+            with patch.object(panel,'decision') as decision:
+                shortcuts['K'].activated.emit();self.assertEqual(decision.call_args.args[0],'keep')
+    def test_filter_steps_in_both_directions_and_stops_at_the_ends(self):
+        with tempfile.TemporaryDirectory() as d:
+            w,panel=self.panel(Path(d));decisions=['reject','unreviewed','keep','reject','unreviewed','keep']
+            panel.window.timeline=object();panel.dataset={'pairs':[{'image_source':'a.mcap','image_record_ns':100+i,'cloud_record_ns':200+i} for i in range(len(decisions))]}
+            panel.reviews={f'r{i}':{'source':'a.mcap','image_record_ns':100+i,'lidar_record_ns':200+i,'decision':state} for i,state in enumerate(decisions)}
+            panel.filter_combo.setCurrentText('Unreviewed');panel.dataset_index=0
+            def open_pair(index):panel.dataset_index=index
+            with patch.object(panel,'open_dataset_pair',side_effect=open_pair):
+                panel.step(500_000_000);self.assertEqual(panel.dataset_index,1)
+                panel.step(500_000_000);self.assertEqual(panel.dataset_index,4)
+                panel.step(500_000_000);self.assertEqual(panel.dataset_index,4);self.assertEqual(panel.status.text(),'No more unreviewed pairs after this one.')
+                panel.step(-500_000_000);self.assertEqual(panel.dataset_index,1)
+                panel.step(-500_000_000);self.assertEqual(panel.dataset_index,1);self.assertEqual(panel.status.text(),'No more unreviewed pairs before this one.')
+                panel.filter_combo.setCurrentText('Kept');self.assertEqual(panel.dataset_index,1)
+                panel.dataset_index=5;panel.filter_combo.setCurrentText('All pairs');panel.step(500_000_000);self.assertEqual(panel.dataset_index,5);self.assertEqual(panel.status.text(),'No more pairs after this one.')
+    def test_dataset_opens_on_the_first_pair_matching_the_filter(self):
+        with tempfile.TemporaryDirectory() as d:
+            w,panel=self.panel(Path(d));directory,manifest,_=self.dataset(panel,Path(d),['reject','unreviewed','reject'])
+            with patch.object(panel,'open_dataset_pair') as opened:
+                panel.set_dataset(directory,manifest)
+            opened.assert_called_once_with(1);self.assertEqual(panel.filter_combo.currentText(),'Not rejected')
+            directory,manifest,_=self.dataset(panel,Path(d),['reject','unreviewed']);panel.filter_combo.setCurrentText('Kept')
+            with patch.object(panel,'open_dataset_pair') as opened:
+                panel.set_dataset(directory,manifest)
+            opened.assert_called_once_with(0)
+    def test_progress_counts_update_after_a_decision(self):
+        import numpy as np
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w,panel=self.panel(root);directory,manifest,_=self.dataset(panel,root,['keep','reject','unreviewed','unreviewed'])
+            with patch.object(panel,'open_dataset_pair'):
+                panel.set_dataset(directory,manifest)
+            self.assertEqual(panel.progress.text(),'1 kept · 2 to review · 1 rejected')
+            im=SimpleNamespace(source='a.mcap',record_ns=100,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=200,header_ns=900_000)
+            panel.pair=(im,pc,np.zeros((8,8,3),np.uint8),'/camera','/cloud');panel.key='r0';panel.reviews['r0']['note']='old note';panel.analyze_camera=lambda:None
+            panel.decision('reject')
+            self.assertEqual(panel.progress.text(),'0 kept · 2 to review · 2 rejected');self.assertNotIn('note',panel.reviews['r0'])
+    def test_intrinsics_auto_loads_most_common_matching_file(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w,panel=self.panel(root);path=root/'cam.yaml';path.write_text('distortion_model: plumb_bob\ncamera_matrix:\n  data: [80, 0, 30, 0, 80, 20, 0, 0, 1]\ndistortion_coefficients:\n  data: [0, 0, 0, 0, 0]\nimage_width: 60\nimage_height: 40\n');digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            directory,manifest,reviews=self.dataset(panel,root,['keep'])
+            reviews['r0'].update(intrinsics_path=str(path),intrinsics_sha256=digest);reviews['r1']=dict(reviews['r0']);reviews['r2']={**reviews['r0'],'intrinsics_path':str(root/'other.yaml'),'intrinsics_sha256':'other'}
+            (directory/'reviews.json').write_text(__import__('json').dumps({'version':1,'pairs':reviews}))
+            with patch.object(panel,'open_dataset_pair'),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                panel.set_dataset(directory,manifest)
+            warning.assert_not_called();self.assertIsNotNone(panel.intrinsics);self.assertEqual(panel.intrinsics[2],(60,40));self.assertEqual(panel.intrinsics_path,str(path.resolve()));self.assertEqual(panel.intrinsics_hash,digest)
+            self.assertEqual(panel.intrinsic_label.text(),'cam.yaml');self.assertIn(str(path.resolve()),panel.intrinsic_label.toolTip());self.assertIn('automatically',panel.intrinsic_label.toolTip())
+    def test_intrinsics_autoload_ignores_changed_or_missing_files_and_loaded_intrinsics(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w,panel=self.panel(root);path=root/'cam.yaml';path.write_text('distortion_model: plumb_bob\ncamera_matrix:\n  data: [80, 0, 30, 0, 80, 20, 0, 0, 1]\ndistortion_coefficients:\n  data: [0, 0, 0, 0, 0]\nimage_width: 60\nimage_height: 40\n');digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            path.write_text('changed')
+            directory,manifest,reviews=self.dataset(panel,root,['keep']);reviews['r0'].update(intrinsics_path=str(path),intrinsics_sha256=digest);(directory/'reviews.json').write_text(__import__('json').dumps({'version':1,'pairs':reviews}))
+            with patch.object(panel,'open_dataset_pair'),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                panel.set_dataset(directory,manifest)
+            warning.assert_not_called();self.assertIsNone(panel.intrinsics);self.assertEqual(panel.intrinsic_label.text(),'No intrinsics selected')
+            missing=root/'gone.yaml';reviews['r0'].update(intrinsics_path=str(missing),intrinsics_sha256=digest);(directory/'reviews.json').write_text(__import__('json').dumps({'version':1,'pairs':reviews}))
+            with patch.object(panel,'open_dataset_pair'),patch.object(QtWidgets.QMessageBox,'warning') as warning:
+                panel.set_dataset(directory,manifest)
+            warning.assert_not_called();self.assertIsNone(panel.intrinsics)
+            sentinel=('K','D',(60,40));panel.intrinsics=sentinel;panel.intrinsics_path='/keep.yaml';panel.intrinsics_hash='abc';panel.intrinsic_label.setText('keep.yaml');panel.intrinsic_label.setToolTip('/keep.yaml')
+            reviews['r0'].update(intrinsics_path=str(path),intrinsics_sha256=hashlib.sha256(path.read_bytes()).hexdigest());(directory/'reviews.json').write_text(__import__('json').dumps({'version':1,'pairs':reviews}))
+            with patch.object(panel,'open_dataset_pair'):
+                panel.set_dataset(directory,manifest)
+            self.assertIs(panel.intrinsics,sentinel);self.assertEqual(panel.intrinsics_path,'/keep.yaml');self.assertEqual(panel.intrinsics_hash,'abc');self.assertEqual(panel.intrinsic_label.text(),'keep.yaml');self.assertEqual(panel.intrinsic_label.toolTip(),'/keep.yaml')
