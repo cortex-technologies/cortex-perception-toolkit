@@ -65,9 +65,10 @@ class CameraPanel(QtWidgets.QWidget):
         split.addWidget(images);split.setSizes([200,1000]);split.setStretchFactor(1,1);body.addWidget(split,1)
         inspector=Inspector();self.inspector=inspector
         inspector.section('Target')
-        for label,widget in self.boards.fields():inspector.field(label,widget)
+        for (label,widget),default in zip(self.boards.fields(),self.boards.defaults()):inspector.field(label,widget,default)
+        self.boards.changed.connect(inspector.sync_resets)
         note=QtWidgets.QLabel('Checkerboard counts inner corners. ChArUco counts squares. Measure the printed size.');note.setObjectName('muted');note.setWordWrap(True);inspector.add(note)
-        inspector.section('Dataset');inspector.field('Image topic',self.topic);inspector.field('Sample rate',self.rate);inspector.row(self.prepare,self.open)
+        inspector.section('Dataset');inspector.field('Image topic',self.topic,lambda:self.window.project.image_topic if self.window.project else None);inspector.field('Sample rate',self.rate,2);inspector.row(self.prepare,self.open)
         inspector.section('Calibration');inspector.add(self.calibrate_button)
         self.result=QtWidgets.QLabel(HOLDOUT_NOTE);self.result.setObjectName('secondary');self.result.setWordWrap(True);inspector.add(self.result);inspector.finish()
         body.addWidget(inspector)

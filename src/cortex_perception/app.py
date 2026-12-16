@@ -13,7 +13,11 @@ from .timeline import SequenceTimeline
 from .camera_panel import CameraPanel
 from .lidar_camera_panel import LidarCameraPanel
 from .track import Track, bag_segments
-from .widgets import ElidedLabel, ImageView, caption, footer, page_header, to_qimage, view_column, views_splitter
+from .widgets import ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, view_column, views_splitter
+
+def default_topic(topics):
+    """The rig's usual topic when present, otherwise the first one; blank means 'none' and is never a default."""
+    topics=[t for t in topics if t];return next((t for t in ('/image_raw/compressed','/hesai/pandar') if t in topics),topics[0] if topics else None)
 
 def clock(ns):
     """mm:ss.mmm for a duration, so timestamps keep a constant width."""
@@ -95,8 +99,9 @@ class Window(QtWidgets.QMainWindow):
         self.image_topic=QtWidgets.QComboBox();self.image_topic.setMinimumWidth(150);self.cloud_topic=QtWidgets.QComboBox();self.cloud_topic.setMinimumWidth(150)
         self.cloud_color=QtWidgets.QComboBox();self.cloud_color.addItems(COLOR_MODES);self.cloud_color.setCurrentText('Intensity')
         self.image_topic.currentTextChanged.connect(self.topics_changed);self.cloud_topic.currentTextChanged.connect(self.topics_changed);self.cloud_color.currentTextChanged.connect(self.draw_cloud)
-        for label,widget in (('Camera',self.image_topic),('Point cloud',self.cloud_topic),('Color',self.cloud_color)):
-            heading.addWidget(QtWidgets.QLabel(label));heading.addWidget(widget)
+        self.resets=[];usual=lambda combo:default_topic([combo.itemText(i) for i in range(combo.count())])
+        for label,widget,default in (('Camera',self.image_topic,lambda:usual(self.image_topic)),('Point cloud',self.cloud_topic,lambda:usual(self.cloud_topic)),('Color',self.cloud_color,'Intensity')):
+            heading.addWidget(QtWidgets.QLabel(label));heading.addWidget(widget);reset=ResetButton(widget,default);self.resets.append(reset);heading.addWidget(reset)
         split=views_splitter();layout.addWidget(split,1)
         self.image=ImageView('Open a project and add a recording to inspect camera data.');split.addWidget(view_column(caption('Camera'),self.image))
         self.view=CloudView(point_size=2);self.scatter=self.view.scatter;split.addWidget(view_column(caption('Point cloud · drag to rotate, middle-drag to pan, scroll to zoom, double-click to reset'),self.view));split.setMinimumHeight(240);split.setSizes([550,750])
@@ -104,7 +109,7 @@ class Window(QtWidgets.QMainWindow):
         for name,tip,fn in (('step-back','Back 0.1 s (Left)',lambda:self.step(-100_000_000)),('play','Play (Space)',self.toggle_play),('step-forward','Forward 0.1 s (Right)',lambda:self.step(100_000_000))):
             button=QtWidgets.QToolButton();button.setIcon(theme.icon(name));button.setToolTip(tip);button.clicked.connect(fn);controls.addWidget(button)
             if name=='play':self.play_button=button
-        self.speed=QtWidgets.QComboBox();self.speed.addItems(['0.25×','0.5×','1×']);self.speed.setCurrentIndex(2);controls.addWidget(self.speed)
+        self.speed=QtWidgets.QComboBox();self.speed.addItems(['0.25×','0.5×','1×']);self.speed.setCurrentIndex(2);controls.addWidget(self.speed);reset=ResetButton(self.speed,'1×');self.resets.append(reset);controls.addWidget(reset)
         self.slider=Track();self.slider.setRange(0,1_000_000);self.slider.sliderMoved.connect(self.slider_changed);self.slider.sliderReleased.connect(self.save);controls.addWidget(self.slider,1)
         self.time_label=QtWidgets.QLabel('00:00.000');self.time_label.setFont(theme.mono(13));self.time_label.setFixedWidth(QtGui.QFontMetrics(theme.mono(13)).horizontalAdvance('00:00.000 / 00:00.000')+8);controls.addWidget(self.time_label)
         bar,foot=footer();self.status=ElidedLabel('No project open.');foot.addWidget(self.status,1)
@@ -436,8 +441,9 @@ class Window(QtWidgets.QMainWindow):
         for combo,choices,preferred in [(self.image_topic,images,self.project.image_topic if self.project else ''),(self.cloud_topic,clouds,self.project.cloud_topic if self.project else '')]:
             combo.blockSignals(True);combo.clear();combo.addItem('');combo.addItems(choices)
             if preferred in choices:combo.setCurrentText(preferred)
-            elif choices:combo.setCurrentText('/image_raw/compressed' if '/image_raw/compressed' in choices else '/hesai/pandar' if '/hesai/pandar' in choices else choices[0])
+            elif choices:combo.setCurrentText(default_topic(choices))
             combo.blockSignals(False)
+        for reset in self.resets:reset.sync()
         # An unreadable recording may hold the chosen topic, so keep the saved choice until something replaces it.
         if self.project:self.project.image_topic=self.image_topic.currentText() or (self.project.image_topic if self.missing_bags else '');self.project.cloud_topic=self.cloud_topic.currentText() or (self.project.cloud_topic if self.missing_bags else '')
         self.refresh_tree()

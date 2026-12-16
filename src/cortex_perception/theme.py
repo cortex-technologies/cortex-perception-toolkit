@@ -88,6 +88,9 @@ def stylesheet():
     QPushButton#primary:hover, QFrame#inspector QPushButton#primary:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_HOVER}; }}
     QPushButton#primary:disabled, QFrame#inspector QPushButton#primary:disabled {{ background: {PANEL}; color: {DISABLED}; border-color: {HAIRLINE}; }}
     QToolButton::menu-indicator {{ image: none; }}
+    QToolButton#reset, QFrame#inspector QToolButton#reset {{ background: transparent; border: none; padding: 0; min-height: 0; border-radius: 4px; }}
+    QToolButton#reset:hover, QFrame#inspector QToolButton#reset:hover, QToolButton#reset:focus {{ background: {HOVER}; }}
+    QLabel#hint {{ background: {PANEL}; color: {SECONDARY}; border-top: 1px solid {HAIRLINE}; padding: 8px 12px; }}
     QPushButton#tile {{ background: {PANEL}; border: 1px solid {HAIRLINE}; border-radius: 8px; padding: 0; text-align: left; }}
     QPushButton#tile:hover {{ background: {RAISED}; border-color: {CONTROL_EDGE}; }}
     QPushButton#tile:focus {{ border-color: {ACCENT_INK}; }}

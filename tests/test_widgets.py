@@ -42,3 +42,21 @@ class BoardFieldsTests(unittest.TestCase):
         fields=BoardFields();items=fields.fields()
         self.assertEqual([label for label,_ in items],['Target','Columns','Rows','Square','Marker','Dictionary'])
         self.assertEqual([widget for _,widget in items],[fields.kind,fields.cols,fields.rows,fields.square,fields.marker,fields.dictionary])
+
+class ResetButtonTests(unittest.TestCase):
+    def test_appears_only_when_changed_and_restores_default(self):
+        from cortex_perception.widgets import ResetButton
+        spin=QtWidgets.QDoubleSpinBox();spin.setDecimals(3);spin.setSuffix(' m');spin.setValue(.025);button=ResetButton(spin,.025)
+        self.assertTrue(button.isHidden());spin.setValue(.1);self.assertFalse(button.isHidden());self.assertEqual(button.toolTip(),'Reset to 0.025 m')
+        spin.setEnabled(False);self.assertTrue(button.isHidden());spin.setEnabled(True);self.assertFalse(button.isHidden())
+        button.click();self.assertAlmostEqual(spin.value(),.025);self.assertTrue(button.isHidden())
+        combo=QtWidgets.QComboBox();combo.addItems(['a','b']);unknown=ResetButton(combo,'gone');combo.setCurrentText('b');self.assertTrue(unknown.isHidden())
+        for widget in (spin,combo,button,unknown):widget.close()
+    def test_board_counts_reset_to_the_selected_target(self):
+        from cortex_perception.widgets import Inspector
+        boards=BoardFields();inspector=Inspector()
+        for (label,widget),default in zip(boards.fields(),boards.defaults()):inspector.field(label,widget,default)
+        boards.changed.connect(inspector.sync_resets);kind,cols=inspector.resets[:2]
+        boards.kind.setCurrentText('charuco');self.assertFalse(kind.isHidden());self.assertTrue(cols.isHidden())
+        boards.cols.setValue(9);self.assertFalse(cols.isHidden());cols.click();self.assertEqual(boards.cols.value(),10)
+        boards.cols.setValue(9);boards.kind.setCurrentText('checkerboard');self.assertEqual(boards.cols.value(),9);self.assertTrue(cols.isHidden());inspector.close()
