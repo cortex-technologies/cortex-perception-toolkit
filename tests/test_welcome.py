@@ -23,3 +23,8 @@ class WelcomeTests(unittest.TestCase):
         self.assertTrue(window.lidar_calibration_launch.isEnabled())
         window.lidar_calibration_launch.click()
         self.assertIs(window.workspace_stack.currentWidget(), window.lidar_camera_page)
+    def test_tiles_are_cards_that_open_each_workspace(self):
+        window=Window();self.addCleanup(window.close)
+        for button,page,title in ((window.bag_viewer_launch,window.bag_page,'Bag viewer'),(window.camera_calibration_launch,window.camera_page,'Camera calibration'),(window.lidar_calibration_launch,window.lidar_camera_page,'Camera-LiDAR calibration')):
+            self.assertEqual(button.objectName(),'tile');self.assertEqual(button.accessibleName(),title);self.assertTrue(button.isEnabled())
+            button.click();self.assertIs(window.workspace_stack.currentWidget(),page)

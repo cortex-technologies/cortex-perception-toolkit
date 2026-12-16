@@ -36,7 +36,7 @@ class NavigationTests(unittest.TestCase):
         self.assertIn('run.mcap',root.child(0).child(0).text(0))
         self.assertEqual(root.child(1).childCount(),2)
         file_menu=next(a.menu() for a in window.menuBar().actions() if a.text()=='File')
-        self.assertIn('New Project…',[a.text() for a in file_menu.actions()])
+        self.assertIn('New project…',[a.text() for a in file_menu.actions()])
         window.project=None;window.close()
 
     def test_many_recordings_scroll_reorder_remove_and_hide(self):
@@ -92,7 +92,7 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(handle.cursor().shape(),QtCore.Qt.SplitHCursor)
         self.assertGreater(window.sidebar.width(),before)
         view_menu=next(a.menu() for a in window.menuBar().actions() if a.text()=='View')
-        self.assertEqual([a.text() for a in view_menu.actions()],['Project Files','Project Home'])
+        self.assertEqual([a.text() for a in view_menu.actions()],['Project files','Project home'])
         self.assertFalse(hasattr(window,'project_dock'))
         window.sidebar_action.setChecked(False);app.processEvents();self.assertFalse(window.sidebar.isVisible())
         window.sidebar_action.setChecked(True);app.processEvents();self.assertTrue(window.sidebar.isVisible())

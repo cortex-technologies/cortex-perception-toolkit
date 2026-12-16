@@ -24,6 +24,14 @@ class RecentProjectsTests(unittest.TestCase):
             actions[1].trigger();self.assertEqual(w2.project.name,'Second')
             self.assertEqual(w2.recent_paths(),[str(second),str(first)])
             w2.clear_recent();self.assertEqual(w2.recent_paths(),[]);self.assertTrue(first.exists() and second.exists());w2.close()
+    def test_recent_list_shows_a_missing_project_disabled(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings=QtCore.QSettings(str(Path(d)/'settings.ini'),QtCore.QSettings.IniFormat)
+            existing=Path(d)/'one.cortex.json';save_project(existing,Project('One'));missing=str(Path(d)/'gone.cortex.json')
+            settings.setValue('recent_projects',[str(existing),missing]);w=Window(settings=settings);self.addCleanup(w.close);w.refresh_recent_menu()
+            self.assertEqual(len(w.recent_buttons),2);self.assertTrue(w.recent_buttons[0].isEnabled());self.assertFalse(w.recent_buttons[1].isEnabled())
+            labels=' '.join(label.text() for label in w.recent_buttons[1].findChildren(QtWidgets.QLabel));self.assertIn('(missing)',labels)
+            w.recent_buttons[0].click();self.assertEqual(w.project.name,'One');w.close()
     def test_missing_recent_is_indicated_and_not_deleted(self):
         with tempfile.TemporaryDirectory() as d:
             settings=QtCore.QSettings(str(Path(d)/'settings.ini'),QtCore.QSettings.IniFormat);missing=str(Path(d)/'missing.cortex.json')

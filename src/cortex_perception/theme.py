@@ -1,4 +1,4 @@
-"""Visual system: one neutral ramp, one accent, shared icons. Sensor data carries the colour."""
+"""Visual system: one neutral ramp, one accent, shared icons. Sensor data carries the color."""
 from pathlib import Path
 from PyQt5 import QtCore, QtGui, QtSvg
 
@@ -91,6 +91,7 @@ def stylesheet():
     QPushButton#tile {{ background: {PANEL}; border: 1px solid {HAIRLINE}; border-radius: 8px; padding: 0; text-align: left; }}
     QPushButton#tile:hover {{ background: {RAISED}; border-color: {CONTROL_EDGE}; }}
     QPushButton#tile:focus {{ border-color: {ACCENT_INK}; }}
+    QFrame#list {{ background: {PANEL}; border: 1px solid {HAIRLINE}; border-radius: 8px; }}
     QPushButton#recent {{ background: transparent; border: none; border-radius: 4px; padding: 0; text-align: left; }}
     QPushButton#recent:hover {{ background: {RAISED}; }}
     QPushButton#recent:focus {{ background: {RAISED}; }}
@@ -98,7 +99,8 @@ def stylesheet():
     QToolButton#panelArrow:hover {{ background: {HOVER}; color: {TEXT}; }}
 
     QSplitter::handle {{ background: {CANVAS}; }}
-    QSplitter::handle:hover {{ background: {ACCENT}; }}
+    QSplitter#views::handle {{ background: {HAIRLINE}; }}
+    QSplitter::handle:hover, QSplitter#views::handle:hover {{ background: {ACCENT}; }}
     QScrollArea {{ border: none; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
     QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
