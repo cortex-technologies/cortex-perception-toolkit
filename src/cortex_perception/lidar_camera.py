@@ -8,6 +8,20 @@ import yaml
 from .camera_calibration import analyze
 from .lidar_camera_core import solve_plane_correspondences
 
+PLANE_SIZE_LIMIT=1.75  # An A2 sheet (0.594 × 0.42 m) around a 0.40 × 0.28 m pattern is about 1.5 times; the rest is measurement slack.
+
+def pattern_size(board):
+    """Printed pattern (long, short) in metres; checkerboard counts are inner corners."""
+    data=board.to_dict() if hasattr(board,'to_dict') else board
+    corners=data['kind']=='checkerboard';extra=1 if corners else 0
+    long=((data['columns']+extra)*data['square_m'],(data['rows']+extra)*data['square_m'])
+    return max(long),min(long)
+
+def oversized_plane(extent_m,board):
+    """True when either measured side is well beyond the printed pattern plus slack."""
+    long,short=sorted(pattern_size(board),reverse=True)
+    a,b=sorted((float(extent_m[0]),float(extent_m[1])),reverse=True)
+    return bool(a>PLANE_SIZE_LIMIT*long or b>PLANE_SIZE_LIMIT*short)
 
 def load_intrinsics(path):
     data=yaml.safe_load(Path(path).read_text())

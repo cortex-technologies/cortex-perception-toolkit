@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PyQt5 import QtCore,QtGui,QtWidgets
 from cortex_perception.app import Window
-from cortex_perception.lidar_camera_panel import MOUSE_HINT
+from cortex_perception.lidar_camera_panel import MOUSE_HINT,SELECT_HINT
 from cortex_perception.project import Project,create_project_scaffold,load_project,save_project
 from cortex_perception.timeline import BagInfo,SequenceTimeline
 
@@ -265,3 +265,73 @@ class BatchThreeTests(unittest.TestCase):
                 combo.setCurrentText('/a_really_long_topic_name');self.assertEqual(combo.toolTip(),'/a_really_long_topic_name')
                 combo.setCurrentText('/a');self.assertEqual(combo.toolTip(),'/a')
                 combo.clear();self.assertEqual(combo.toolTip(),'')
+
+class BatchFourTests(unittest.TestCase):
+    def decision_panel(self,root,extent=(.8,.5)):
+        import numpy as np
+        from types import SimpleNamespace
+        w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;panel=w.lidar_camera_page
+        panel.review_path=root/'lidar_camera_calibration'/'reviews.json';panel.review_path.parent.mkdir(parents=True,exist_ok=True)
+        panel.reviews={};panel.key='k';panel.pair=(SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000),SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000),None,'/camera','/cloud')
+        panel.xyz=np.zeros((2,3),np.float32);panel.selection=None;panel.fit={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array(extent),'inliers':np.ones(2,bool)};panel.pose={'camera_normal':[0,0,1.],'camera_center':[0,0,1.],'reprojection_rms_px':.1}
+        panel.analyze_camera=lambda:None
+        return panel
+    def test_plane_caption_warns_when_larger_than_the_board(self):
+        import numpy as np
+        from cortex_perception import theme
+        with tempfile.TemporaryDirectory() as d:
+            panel=self.decision_panel(Path(d),extent=(.8,.5));panel.colors=np.ones((2,4),np.float32)
+            panel.update_metrics()
+            self.assertTrue(panel.metrics.text().startswith('Larger than the board · Plane'));self.assertEqual(panel.metrics.color,theme.WARNING)
+            self.assertEqual(panel.metrics.toolTip(),'The pattern is 0.40 × 0.28 m. Select only the board and fit again.')
+            panel.square.setValue(.06)
+            self.assertFalse(panel.metrics.text().startswith('Larger'));self.assertIsNone(panel.metrics.color);self.assertEqual(panel.metrics.toolTip(),'')
+            panel.square.setValue(.04);panel.draw_cloud()
+            self.assertTrue(panel.metrics.text().startswith('Larger'))
+            panel.fit=None;panel.selection=None;panel.update_metrics()
+            self.assertEqual(panel.metrics.text(),SELECT_HINT);self.assertIsNone(panel.metrics.color);self.assertEqual(panel.metrics.toolTip(),'')
+    def test_keep_warns_and_no_leaves_the_review_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel=self.decision_panel(Path(d));saved=b'{"version":1,"pairs":{}}\n';panel.review_path.write_bytes(saved);pair=panel.pair
+            with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.No) as question:panel.decision('keep')
+            self.assertEqual(panel.review_path.read_bytes(),saved);self.assertEqual(panel.reviews,{});self.assertIs(panel.pair,pair)
+            self.assertEqual(question.call_count,1);args=question.call_args.args;self.assertEqual(args[1],'Plane larger than the board');self.assertIn('0.80 × 0.50 m',args[2]);self.assertIn('0.40 × 0.28 m',args[2]);self.assertIn('wall',args[2]);self.assertIn('Keep it anyway?',args[2]);self.assertEqual(args[4],QtWidgets.QMessageBox.No)
+    def test_keep_yes_saves_the_pair(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            panel=self.decision_panel(Path(d))
+            with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.Yes):panel.decision('keep')
+            self.assertEqual(panel.reviews['k']['decision'],'keep');self.assertIn('k',json.loads(panel.review_path.read_text())['pairs'])
+    def test_keep_does_not_ask_for_a_normal_plane_and_reject_never_asks(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel=self.decision_panel(Path(d),extent=(.4,.28))
+            with patch.object(QtWidgets.QMessageBox,'question') as question:panel.decision('keep')
+            question.assert_not_called();self.assertEqual(panel.reviews['k']['decision'],'keep')
+            panel=self.decision_panel(Path(d))
+            with patch.object(QtWidgets.QMessageBox,'question') as question:panel.decision('reject')
+            question.assert_not_called();self.assertEqual(panel.reviews['k']['decision'],'reject')
+    def solve_panel(self,root):
+        import hashlib,numpy as np
+        from cortex_perception.camera_calibration import Board
+        w=Window(settings=settings(root));self.addCleanup(w.close);panel=w.lidar_camera_page
+        folder=root/'lidar_camera_calibration';folder.mkdir();panel.review_path=folder/'reviews.json'
+        intrinsics=root/'cam.yaml';intrinsics.write_text('intrinsics');digest=hashlib.sha256(intrinsics.read_bytes()).hexdigest();panel.intrinsics_path=str(intrinsics);panel.intrinsics_hash=digest
+        board=Board('checkerboard',9,6,.04,.015);translation=np.array([.3,-.2,.5]);panel.reviews={}
+        for i,n in enumerate(np.eye(3)):
+            c=n*2
+            panel.reviews[f'k{i}']={'id':f'k{i}','decision':'keep','source':'a.mcap','image_record_ns':i+1,'lidar_record_ns':i+2,'camera_topic':'/camera','cloud_topic':'/cloud','intrinsics_sha256':digest,'board':board.to_dict(),'plane':{'normal':n.tolist(),'center':c.tolist(),'extent_m':[1.6,.74]},'camera_normal':n.tolist(),'camera_center':(c+translation).tolist()}
+        panel.dataset={'pairs':[{'image_source':'a.mcap','image_record_ns':i+1,'cloud_record_ns':i+2} for i in range(3)]}
+        return panel,folder
+    def test_solve_warns_about_earlier_oversized_planes_and_no_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,folder=self.solve_panel(Path(d));panel.result={'previous':True};file=folder/'experimental_extrinsics.json'
+            with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.No) as question,patch.object(QtWidgets.QMessageBox,'information') as information:
+                panel.solve()
+            self.assertFalse(file.exists());self.assertEqual(panel.result,{'previous':True});information.assert_not_called()
+            text=question.call_args.args[2];self.assertIn('3 of 3 kept pairs have a plane larger than the board.',text);self.assertIn('Pairs 1, 2, 3',text);self.assertIn('Solve anyway?',text);self.assertEqual(question.call_args.args[4],QtWidgets.QMessageBox.No)
+    def test_solve_yes_solves_and_writes_the_result(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel,folder=self.solve_panel(Path(d))
+            with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.Yes),patch.object(QtWidgets.QMessageBox,'information'):
+                panel.solve()
+            self.assertTrue((folder/'experimental_extrinsics.json').exists());self.assertEqual(panel.result['pair_count'],3)
