@@ -8,8 +8,10 @@ import numpy as np
 import pyqtgraph.opengl as gl
 from PyQt5 import QtCore, QtGui, QtWidgets
 from .bags import inspect_bag, read_window, decode_image, decode_cloud
-from .project import Project, load_project, save_project
-from .timeline import Timeline
+from .project import Project, load_project, save_project, move_bag, create_project_scaffold
+from .timeline import Timeline, SequenceTimeline
+from .camera_panel import CameraPanel
+from .lidar_camera_panel import LidarCameraPanel
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -25,10 +27,21 @@ class Decoder(QtCore.QObject):
             self.ready.emit(token,(image,cloud,decoded_image,decoded_cloud))
         except Exception as exc:self.failed.emit(token,f'{type(exc).__name__}: {exc}')
 
+class ProjectTree(QtWidgets.QTreeWidget):
+    reorder_requested=QtCore.pyqtSignal(str,str,bool)
+    def dropEvent(self,event):
+        source=self.currentItem();target=self.itemAt(event.pos())
+        src=source.data(0,QtCore.Qt.UserRole) if source else None
+        dst=target.data(0,QtCore.Qt.UserRole) if target else None
+        if not src or src[0]!='bag' or not dst or dst[0]!='bag':event.ignore();return
+        after=event.pos().y()>self.visualItemRect(target).center().y()
+        self.reorder_requested.emit(src[1],dst[1],after);event.acceptProposedAction()
+
 class Window(QtWidgets.QMainWindow):
     request=QtCore.pyqtSignal(int,object,object,str,str)
-    def __init__(self,project_path=None):
-        super().__init__();self.project_path=None;self.project=None;self.timeline=None;self.cursor=0;self.pending=None;self.busy=False;self.generation=0;self.image_data=None;self.last_tick=None;self.min_valid_generation=0
+    def __init__(self,project_path=None,settings=None):
+        super().__init__();self.project_path=None;self.project=None;self.timeline=None;self.cursor=0;self.pending=None;self.busy=False;self.generation=0;self.image_data=None;self.last_tick=None;self.min_valid_generation=0;self.bag_infos={}
+        self.settings=settings if settings is not None else QtCore.QSettings('Cortex Technologies','Cortex Perception')
         self.setWindowTitle('Cortex Perception');self.resize(1600,950)
         self.worker_thread=QtCore.QThread(self);self.worker=Decoder();self.worker.moveToThread(self.worker_thread);self.request.connect(self.worker.read);self.worker.ready.connect(self.completed);self.worker.failed.connect(self.failed);self.worker_thread.start()
         self.timer=QtCore.QTimer(self);self.timer.setInterval(200);self.timer.timeout.connect(self.tick)
@@ -36,46 +49,73 @@ class Window(QtWidgets.QMainWindow):
         if project_path:self.open_project_path(project_path)
     def build_ui(self):
         file_menu=self.menuBar().addMenu('File')
-        for text,fn,shortcut in [('New Project…',self.new_project,'Ctrl+N'),('Open Project…',self.open_project,'Ctrl+O'),('Save Project',self.save,'Ctrl+S'),(None,None,None),('Add Bag Directory…',self.add_directory,None),('Add MCAP Files…',self.add_files,None),(None,None,None),('Exit',self.close,'Ctrl+Q')]:
+        for text,fn,shortcut in [('New Project…',self.new_project,'Ctrl+N'),('Open Project…',self.open_project,'Ctrl+O'),('Save Project',self.save,'Ctrl+S'),(None,None,None),('Add Bag Folder…',self.add_directory,None),('Add MCAP Files…',self.add_files,None),(None,None,None),('Exit',self.close,'Ctrl+Q')]:
             if text is None:file_menu.addSeparator();continue
             action=file_menu.addAction(text);action.triggered.connect(fn)
             if shortcut:action.setShortcut(shortcut)
+            if text=='Open Project…':
+                self.recent_menu=file_menu.addMenu('Open Recent');self.recent_menu.aboutToShow.connect(self.refresh_recent_menu)
+        self.refresh_recent_menu()
         self.setStyleSheet("""
-            QMainWindow, QWidget { background: #f3f5f8; color: #263449; font-size: 13px; }
+            QMainWindow, QWidget { background: #202733; color: #d9e3f0; font-size: 13px; }
             QLabel { background: transparent; }
-            QMenuBar, QMenu { background: #fafbfc; color: #273348; }
-            QMenuBar::item:selected, QMenu::item:selected { background: #dce7f7; color: #183e79; }
-            QFrame#sidebar { background: #e8edf4; border-right: 1px solid #cad3df; }
-            QLabel#brand { color: #233451; font-weight: 700; font-size: 14px; }
-            QLabel#section { color: #69798e; font-weight: 700; font-size: 11px; letter-spacing: 1px; }
-            QLabel#heading { color: #1c2c43; font-weight: 700; font-size: 20px; }
-            QLabel#muted { color: #718095; font-size: 12px; }
-            QLabel#dataStatus { color: #52647b; background: #eaf0f8; border: 1px solid #d9e3f0; border-radius: 4px; padding: 7px; }
-            QLabel#cameraImage { background: #1b2029; color: #a8b5c8; border: 1px solid #c8d2df; border-radius: 3px; }
-            QTreeWidget { background: #e8edf4; border: none; outline: none; padding: 3px; }
-            QTreeWidget::item { padding: 5px 2px; border-radius: 3px; }
-            QTreeWidget::item:selected { background: #cfddf1; color: #1f467e; }
-            QComboBox { background: white; border: 1px solid #cbd4df; border-radius: 3px; padding: 4px 7px; min-height: 21px; }
-            QPushButton { background: white; border: 1px solid #c6d0dd; border-radius: 3px; padding: 5px 12px; }
-            QPushButton:hover { background: #e4eefb; border-color: #7d9dca; }
-            QGroupBox { border: 1px solid #cbd4df; border-radius: 4px; margin-top: 12px; padding-top: 10px; font-weight: 600; }
+            QMenuBar, QMenu, QToolBar { background: #181f29; color: #d9e3f0; border: none; }
+            QMenuBar::item:selected, QMenu::item:selected { background: #33557c; color: white; }
+            QMenu::separator { height: 1px; background: #4a596b; margin: 4px; }
+            QFrame#sidebar { background: #252f3d; }
+            QLabel#section { color: #9badc4; font-weight: 700; font-size: 11px; letter-spacing: 1px; }
+            QLabel#heading { color: #edf3fb; font-weight: 700; font-size: 20px; }
+            QLabel#muted { color: #a3b3c8; font-size: 12px; }
+            QLabel#dataStatus { color: #cedef1; background: #28394d; border: 1px solid #3b526e; border-radius: 4px; padding: 7px; }
+            QLabel#cameraImage { background: #11161e; color: #a8b5c8; border: 1px solid #46576c; border-radius: 3px; }
+            QTreeView { background: #252f3d; border: none; outline: none; padding: 3px; }
+            QTreeView::item { padding: 5px 2px; border-radius: 3px; }
+            QTreeView::item:selected { background: #3b5d89; color: white; }
+            QComboBox { background: #303d4f; color: #e3ecf8; border: 1px solid #526780; border-radius: 3px; padding: 4px 7px; min-height: 21px; }
+            QComboBox QAbstractItemView { background: #273344; color: #edf3fb; selection-background-color: #416895; }
+            QPushButton, QToolButton { background: #303d4f; color: #e3ecf8; border: 1px solid #526780; border-radius: 3px; padding: 5px 9px; }
+            QPushButton:hover, QToolButton:hover { background: #41658f; border-color: #86afe0; }
+            QPushButton:disabled { color: #758398; background: #27303d; border-color: #3b4756; }
+            QGroupBox { border: 1px solid #4a5b70; border-radius: 4px; margin-top: 12px; padding-top: 10px; font-weight: 600; }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
-            QSplitter::handle { background: #d3dce8; }
+            QSplitter::handle { background: #4b5e75; }
+            QSplitter::handle:hover { background: #7aacf0; }
+            QToolButton#panelArrow { background: #35465b; color: #edf3fb; border: 1px solid #667e99; border-radius: 4px; padding: 0px; font-size: 19px; }
+            QToolButton#panelArrow:hover { background: #5279a8; }
         """)
-        central=QtWidgets.QWidget();self.setCentralWidget(central);main=QtWidgets.QHBoxLayout(central);main.setContentsMargins(0,0,0,0);main.setSpacing(0)
-        shell=QtWidgets.QSplitter(QtCore.Qt.Horizontal);main.addWidget(shell)
-        sidebar=QtWidgets.QFrame();sidebar.setObjectName('sidebar');sidebar_layout=QtWidgets.QVBoxLayout(sidebar);sidebar_layout.setContentsMargins(14,16,14,12);sidebar_layout.setSpacing(10)
-        brand=QtWidgets.QLabel();logo=QtGui.QPixmap(str(ROOT/'assets/branding/logo-dark.png'))
+        self.sidebar_action=QtWidgets.QAction('Project Files',self);self.sidebar_action.setCheckable(True);self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.sidebar_action.toggled.connect(self.set_sidebar_visible)
+        view_menu=self.menuBar().addMenu('View');view_menu.addAction(self.sidebar_action);self.home_action=view_menu.addAction('Project Home');self.home_action.triggered.connect(self.show_welcome)
+        self.central_container=QtWidgets.QWidget();central_layout=QtWidgets.QVBoxLayout(self.central_container);central_layout.setContentsMargins(0,0,0,0);central_layout.setSpacing(0)
+        self.sidebar_splitter=QtWidgets.QSplitter(QtCore.Qt.Horizontal);self.sidebar_splitter.setHandleWidth(10);self.sidebar_splitter.setChildrenCollapsible(False);central_layout.addWidget(self.sidebar_splitter);self.setCentralWidget(self.central_container)
+        workspace=QtWidgets.QWidget()
+        sidebar=QtWidgets.QFrame();self.sidebar=sidebar;sidebar.setObjectName('sidebar');sidebar.setMinimumWidth(150);sidebar_layout=QtWidgets.QVBoxLayout(sidebar);sidebar_layout.setContentsMargins(14,16,14,12);sidebar_layout.setSpacing(10)
+        brand=QtWidgets.QLabel();logo=QtGui.QPixmap(str(ROOT/'assets/branding/logo.png'))
         if not logo.isNull():brand.setPixmap(logo.scaledToWidth(150,QtCore.Qt.SmoothTransformation))
         sidebar_layout.addWidget(brand)
         brand_name=QtWidgets.QLabel('PERCEPTION');brand_name.setObjectName('section');sidebar_layout.addWidget(brand_name)
         sidebar_layout.addSpacing(8)
-        section=QtWidgets.QLabel('PROJECT EXPLORER');section.setObjectName('section');sidebar_layout.addWidget(section)
-        self.project_tree=QtWidgets.QTreeWidget();self.project_tree.setHeaderHidden(True);self.project_tree.setIndentation(16);self.project_tree.itemDoubleClicked.connect(self.tree_activated);sidebar_layout.addWidget(self.project_tree,1)
-        side_hint=QtWidgets.QLabel('File menu: create or open a project, then add recordings.');side_hint.setObjectName('muted');side_hint.setWordWrap(True);sidebar_layout.addWidget(side_hint);shell.addWidget(sidebar)
-        workspace=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(workspace);layout.setContentsMargins(16,10,16,10);layout.setSpacing(6)
+        section=QtWidgets.QLabel('PROJECT FILES');section.setObjectName('section');sidebar_layout.addWidget(section)
+        self.file_model=QtWidgets.QFileSystemModel(self);self.file_model.setReadOnly(True);self.file_model.setFilter(QtCore.QDir.AllEntries|QtCore.QDir.NoDotAndDotDot)
+        self.project_tree=QtWidgets.QTreeView();self.project_tree.setModel(self.file_model);self.project_tree.setHeaderHidden(True);self.project_tree.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers);self.project_tree.setDragDropMode(QtWidgets.QAbstractItemView.NoDragDrop)
+        for column in (1,2,3):self.project_tree.hideColumn(column)
+        self.project_tree.doubleClicked.connect(self.project_file_activated);self.project_tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu);self.project_tree.customContextMenuRequested.connect(self.project_file_menu);self.project_delete_action=QtWidgets.QAction('Move to Trash',self.project_tree);self.project_delete_action.setShortcut(QtGui.QKeySequence.Delete);self.project_delete_action.setShortcutContext(QtCore.Qt.WidgetWithChildrenShortcut);self.project_delete_action.triggered.connect(self.delete_selected_project_file);self.project_tree.addAction(self.project_delete_action);sidebar_layout.addWidget(self.project_tree,1)
+        self.welcome_page=self.create_welcome_page();self.bag_page=workspace;self.workspace_stack=QtWidgets.QStackedWidget();self.workspace_stack.addWidget(self.welcome_page);self.workspace_stack.addWidget(self.bag_page);self.camera_page=CameraPanel(self);self.workspace_stack.addWidget(self.camera_page);self.lidar_camera_page=LidarCameraPanel(self);self.workspace_stack.addWidget(self.lidar_camera_page);self.sidebar_splitter.addWidget(sidebar);self.sidebar_splitter.addWidget(self.workspace_stack);self.sidebar_splitter.setStretchFactor(0,0);self.sidebar_splitter.setStretchFactor(1,1);self.sidebar_splitter.setSizes([270,1000]);sidebar.hide()
+        bag_layout=QtWidgets.QHBoxLayout(workspace);bag_layout.setContentsMargins(0,0,0,0);bag_layout.setSpacing(0)
+        bag_splitter=QtWidgets.QSplitter(QtCore.Qt.Horizontal);self.bag_splitter=bag_splitter;bag_splitter.setHandleWidth(10);bag_layout.addWidget(bag_splitter)
+        bag_nav=QtWidgets.QFrame();self.bag_nav=bag_nav;bag_nav.setObjectName('sidebar');bag_nav.setMinimumWidth(170);bag_nav_layout=QtWidgets.QVBoxLayout(bag_nav);bag_nav_layout.setContentsMargins(12,12,12,12)
+        section=QtWidgets.QLabel('BAG SEQUENCE');section.setObjectName('section');bag_nav_layout.addWidget(section)
+        tools=QtWidgets.QHBoxLayout();bag_nav_layout.addLayout(tools)
+        add=QtWidgets.QToolButton();add.setText('+ Add');add.setToolTip('Add recordings');add.setPopupMode(QtWidgets.QToolButton.InstantPopup);add_menu=QtWidgets.QMenu(add);add_menu.addAction('Bag folder…',self.add_directory);add_menu.addAction('MCAP files…',self.add_files);add.setMenu(add_menu);tools.addWidget(add)
+        for text,tip,fn in [('↑','Move recording up',lambda:self.move_selected(-1)),('↓','Move recording down',lambda:self.move_selected(1)),('−','Remove recording from project',self.remove_selected)]:
+            button=QtWidgets.QToolButton();button.setText(text);button.setToolTip(tip);button.clicked.connect(fn);tools.addWidget(button)
+        tools.addStretch(1)
+        self.bag_tree=ProjectTree();self.bag_tree.setHeaderHidden(True);self.bag_tree.setIndentation(16);self.bag_tree.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove);self.bag_tree.setDefaultDropAction(QtCore.Qt.MoveAction);self.bag_tree.setDragEnabled(True);self.bag_tree.setAcceptDrops(True);self.bag_tree.setDropIndicatorShown(True);self.bag_tree.setAutoScroll(True);self.bag_tree.setAutoScrollMargin(32);self.bag_tree.itemDoubleClicked.connect(self.tree_activated);self.bag_tree.reorder_requested.connect(self.reorder_drop);self.bag_tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu);self.bag_tree.customContextMenuRequested.connect(self.tree_menu);bag_nav_layout.addWidget(self.bag_tree,1)
+        note=QtWidgets.QLabel('Drag recordings or use ↑ / ↓ to set playback order. Remove only unlinks the bag.');note.setObjectName('muted');note.setWordWrap(True);bag_nav_layout.addWidget(note);bag_nav_layout.addSpacing(30)
+        viewer=QtWidgets.QWidget();bag_splitter.addWidget(viewer);bag_splitter.addWidget(bag_nav);bag_splitter.setSizes([1000,230]);bag_splitter.setStretchFactor(0,1)
+        layout=QtWidgets.QVBoxLayout(viewer);layout.setContentsMargins(16,10,16,10);layout.setSpacing(6)
         heading=QtWidgets.QHBoxLayout();layout.addLayout(heading)
         titlecol=QtWidgets.QVBoxLayout();titlecol.setSpacing(2);heading.addLayout(titlecol,1)
+        back=QtWidgets.QToolButton();back.setText('← Project');back.setToolTip('Return to project home');back.clicked.connect(self.show_welcome);heading.addWidget(back)
         heading_label=QtWidgets.QLabel('Bag Viewer');heading_label.setObjectName('heading');titlecol.addWidget(heading_label)
         self.title=QtWidgets.QLabel('No project open');self.title.setObjectName('muted');titlecol.addWidget(self.title)
         offline=QtWidgets.QLabel('●  OFFLINE INSPECTION');offline.setObjectName('section');heading.addWidget(offline)
@@ -86,7 +126,7 @@ class Window(QtWidgets.QMainWindow):
         camera_group=QtWidgets.QGroupBox('Camera');camera_layout=QtWidgets.QVBoxLayout(camera_group);camera_layout.setContentsMargins(7,14,7,7)
         self.image=QtWidgets.QLabel('Open a project and add a bag to inspect camera data.');self.image.setObjectName('cameraImage');self.image.setWordWrap(True);self.image.setAlignment(QtCore.Qt.AlignCenter);self.image.setMinimumWidth(180);self.image.setMinimumHeight(140);self.image.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);camera_layout.addWidget(self.image);split.addWidget(camera_group)
         cloud_group=QtWidgets.QGroupBox('Point cloud');cloud_layout=QtWidgets.QVBoxLayout(cloud_group);cloud_layout.setContentsMargins(7,14,7,7)
-        self.view=gl.GLViewWidget();self.view.setBackgroundColor((21,25,34));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);self.view.setMinimumHeight(140);cloud_layout.addWidget(self.view);split.addWidget(cloud_group);split.setMinimumHeight(190);split.setSizes([550,750]);shell.addWidget(workspace);shell.setSizes([240,1360]);shell.setStretchFactor(1,1)
+        self.view=gl.GLViewWidget();self.view.setBackgroundColor((21,25,34));self.view.setCameraPosition(distance=8,elevation=25,azimuth=45);self.scatter=gl.GLScatterPlotItem(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.view.addItem(self.scatter);axes=gl.GLAxisItem();axes.setSize(1,1,1);self.view.addItem(axes);self.view.setMinimumHeight(140);cloud_layout.addWidget(self.view);split.addWidget(cloud_group);split.setMinimumHeight(190);split.setSizes([550,750])
         timeline_label=QtWidgets.QLabel('TIMELINE');timeline_label.setObjectName('section');layout.addWidget(timeline_label)
         controls=QtWidgets.QHBoxLayout();layout.addLayout(controls)
         for text,fn in [('◀ 0.1s',lambda:self.step(-100_000_000)),('Play',self.toggle_play),('0.1s ▶',lambda:self.step(100_000_000))]:
@@ -98,15 +138,111 @@ class Window(QtWidgets.QMainWindow):
         self.status=QtWidgets.QLabel('Create or open a project using the File menu.');self.status.setObjectName('dataStatus');self.status.setWordWrap(False);self.status.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(self.status)
         self.timestamps=QtWidgets.QLabel('');self.timestamps.setObjectName('muted');self.timestamps.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);self.timestamps.setWordWrap(False);self.timestamps.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(self.timestamps)
         hint=QtWidgets.QLabel('Left drag: rotate  ·  Middle drag: pan  ·  Wheel: zoom  ·  Header matching does not establish sensor synchronization')
-        hint.setObjectName('muted');hint.setWordWrap(False);hint.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(hint);self.refresh_tree()
+        hint.setObjectName('muted');hint.setWordWrap(False);hint.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);layout.addWidget(hint)
+        self.project_toggle=QtWidgets.QToolButton(self.central_container);self.project_toggle.setObjectName('panelArrow');self.project_toggle.setFixedSize(26,26);self.project_toggle.clicked.connect(lambda:self.sidebar_action.setChecked(not self.sidebar_action.isChecked()))
+        self.bag_toggle=QtWidgets.QToolButton(self.bag_page);self.bag_toggle.setObjectName('panelArrow');self.bag_toggle.setFixedSize(26,26);self.bag_toggle.clicked.connect(self.toggle_bag_panel)
+        self.sidebar_splitter.splitterMoved.connect(lambda *_:self.position_panel_arrows());self.bag_splitter.splitterMoved.connect(lambda *_:self.position_panel_arrows());self.workspace_stack.currentChanged.connect(lambda *_:QtCore.QTimer.singleShot(0,self.position_panel_arrows))
+        self.refresh_tree();QtCore.QTimer.singleShot(0,self.position_panel_arrows)
+    def create_welcome_page(self):
+        page=QtWidgets.QWidget();outer=QtWidgets.QVBoxLayout(page);outer.setContentsMargins(32,26,32,24);outer.setSpacing(12)
+        title=QtWidgets.QLabel('Cortex Perception');title.setObjectName('heading');outer.addWidget(title)
+        subtitle=QtWidgets.QLabel('Choose a workspace to inspect and calibrate your sensor data.');subtitle.setObjectName('muted');subtitle.setWordWrap(True);outer.addWidget(subtitle)
+        self.welcome_project=QtWidgets.QLabel('No project open — use File to create or open one.');self.welcome_project.setObjectName('dataStatus');self.welcome_project.setWordWrap(True);outer.addWidget(self.welcome_project)
+        label=QtWidgets.QLabel('Workspaces');label.setObjectName('heading');outer.addSpacing(12);outer.addWidget(label)
+        self.bag_viewer_launch=QtWidgets.QPushButton('Bag Viewer');self.bag_viewer_launch.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_DirOpenIcon));self.bag_viewer_launch.clicked.connect(self.show_bag_viewer)
+        self.camera_calibration_launch=QtWidgets.QPushButton('Camera Calibration');self.camera_calibration_launch.clicked.connect(self.show_camera_calibration)
+        self.lidar_calibration_launch=QtWidgets.QPushButton('Camera–LiDAR Calibration');self.lidar_calibration_launch.clicked.connect(self.show_lidar_camera_calibration)
+        for button,description in [(self.bag_viewer_launch,'Inspect camera and point-cloud data from recorded bags.'),(self.camera_calibration_launch,'Review images and calibrate camera intrinsics.'),(self.lidar_calibration_launch,'Review paired observations and calibrate sensor extrinsics.')]:
+            row=QtWidgets.QHBoxLayout();button.setMinimumWidth(265);button.setMinimumHeight(40);row.addWidget(button);note=QtWidgets.QLabel(description);note.setObjectName('muted');note.setWordWrap(True);row.addWidget(note,1);outer.addLayout(row)
+        outer.addStretch(1);return page
+    def show_welcome(self):
+        self.pause();self.workspace_stack.setCurrentWidget(self.welcome_page)
+        if self.project:self.sidebar_action.setChecked(True)
+    def show_bag_viewer(self):
+        self.workspace_stack.setCurrentWidget(self.bag_page);self.sidebar_action.setChecked(False)
+    def show_camera_calibration(self):
+        self.pause();self.camera_page.refresh();self.workspace_stack.setCurrentWidget(self.camera_page)
+    def show_lidar_camera_calibration(self):
+        self.pause();self.lidar_camera_page.refresh();self.workspace_stack.setCurrentWidget(self.lidar_camera_page)
+    def update_welcome_project(self):
+        self.welcome_project.setText('Project: '+self.project.name if self.project else 'No project open — use File to create or open one.')
+
+    def refresh_project_files(self):
+        if not self.project_path:return
+        root=str(self.project_path.parent.resolve());index=self.file_model.setRootPath(root);self.project_tree.setRootIndex(index);self.sidebar_action.setEnabled(True);self.sidebar_action.setChecked(True)
+    def project_file_activated(self,index):
+        path=Path(self.file_model.filePath(index))
+        if path.is_file() and path.suffix.lower()=='.mcap':self.show_bag_viewer();self.add_paths([str(path)])
+        elif path.is_dir() and (path/'metadata.yaml').is_file():self.show_bag_viewer();self.add_paths([str(path)])
+
+    def project_file_menu(self,pos):
+        index=self.project_tree.indexAt(pos)
+        if not index.isValid():return
+        self.project_tree.setCurrentIndex(index);menu=QtWidgets.QMenu(self);menu.addAction('Open in File Explorer',lambda:self.open_project_item_in_file_explorer(Path(self.file_model.filePath(index))));menu.addSeparator();menu.addAction(self.project_delete_action);menu.exec_(self.project_tree.viewport().mapToGlobal(pos))
+    def open_project_item_in_file_explorer(self,path):
+        path=Path(path)
+        if not path.exists():
+            QtWidgets.QMessageBox.warning(self,'Cannot open file explorer','The selected item no longer exists.');return
+        folder=path if path.is_dir() else path.parent
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder))):
+            QtWidgets.QMessageBox.warning(self,'Cannot open file explorer','Could not open the folder using the default file manager.')
+    def delete_selected_project_file(self):
+        index=self.project_tree.currentIndex()
+        if index.isValid():self.delete_project_path(Path(self.file_model.filePath(index)))
+    def delete_project_path(self,path):
+        if not self.project_path or not self.project:return
+        path=Path(path).absolute();root=self.project_path.parent.resolve()
+        # Resolve only the parent, so a symlink itself can be removed without following it.
+        if not path.parent.resolve().is_relative_to(root) or path==root:
+            QtWidgets.QMessageBox.warning(self,'Cannot delete','Only files and folders inside the project can be moved to Trash.');return
+        if not path.exists() and not path.is_symlink():
+            QtWidgets.QMessageBox.warning(self,'Cannot delete','The selected item no longer exists.');return
+        if any(worker and worker.isRunning() for worker in (self.camera_page.worker,self.lidar_camera_page.worker)):
+            QtWidgets.QMessageBox.warning(self,'Work in progress','Wait for camera or LiDAR processing to finish before deleting project files.');return
+        item_is_dir=path.is_dir() and not path.is_symlink()
+        linked=[p for p in self.project.bags if Path(p)==path or (item_is_dir and Path(p).is_relative_to(path)) or (Path(p).is_dir() and path.is_relative_to(Path(p)))]
+        project_file=self.project_path.absolute();closing=path==project_file or (item_is_dir and project_file.is_relative_to(path))
+        detail='The folder and all of its contents will be moved to Trash.' if item_is_dir else 'The selected item will be moved to Trash.'
+        if linked:detail+=f'\n{len(linked)} linked recording(s) will also be removed from this project.'
+        if closing:detail+='\nThe current project will be closed.'
+        answer=QtWidgets.QMessageBox.question(self,'Move to Trash',f'{detail}\n\n{path}',QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No,QtWidgets.QMessageBox.No)
+        if answer!=QtWidgets.QMessageBox.Yes:return
+        self.pause();ok,_=QtCore.QFile.moveToTrash(str(path))
+        if not ok:
+            QtWidgets.QMessageBox.warning(self,'Cannot move to Trash','The desktop Trash could not accept this item. No files were deleted.');return
+        self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        if closing:
+            self.project=None;self.project_path=None;self.timeline=None;self.bag_infos={};self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.image_data=None;self.image.clear();self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear();self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.workspace_stack.setCurrentWidget(self.welcome_page);self.update_welcome_project();self.refresh_tree();return
+        if linked:
+            self.project.bags=[p for p in self.project.bags if p not in linked]
+            for bag in linked:self.bag_infos.pop(bag,None)
+            self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]) if self.project.bags else None
+            self.cursor=max(0,min(self.cursor,self.timeline.end_ns)) if self.timeline else 0
+            self.refresh_topics();self.show_cursor() if self.timeline else None;self.save()
+            if self.timeline:self.schedule()
+            else:self.image_data=None;self.image.clear();self.image.setText('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),size=3,pxMode=True);self.timestamps.clear()
+    def set_sidebar_visible(self,visible):
+        self.sidebar.setVisible(visible)
+        if hasattr(self,'project_toggle'):QtCore.QTimer.singleShot(0,self.position_panel_arrows)
+    def toggle_bag_panel(self):
+        self.bag_nav.setVisible(self.bag_nav.isHidden());QtCore.QTimer.singleShot(0,self.position_panel_arrows)
+    def position_panel_arrows(self):
+        if not hasattr(self,'project_toggle'):return
+        has_project=self.project is not None
+        self.project_toggle.setVisible(has_project);self.project_toggle.setText('‹' if self.sidebar_action.isChecked() else '›');self.project_toggle.setToolTip('Hide project files' if self.sidebar_action.isChecked() else 'Show project files')
+        left_x=self.sidebar_splitter.x()+(max(2,self.sidebar.width()-self.project_toggle.width()-4) if self.sidebar_action.isChecked() else 3)
+        self.project_toggle.move(left_x,max(0,self.sidebar_splitter.y()+self.sidebar_splitter.height()-self.project_toggle.height()-8));self.project_toggle.raise_()
+        bag_visible=not self.bag_nav.isHidden();self.bag_toggle.setText('›' if bag_visible else '‹');self.bag_toggle.setToolTip('Hide bag sequence' if bag_visible else 'Show bag sequence')
+        self.bag_toggle.move(max(0,self.bag_page.width()-self.bag_toggle.width()-6),max(0,self.bag_page.height()-self.bag_toggle.height()-8));self.bag_toggle.raise_()
+
     def refresh_tree(self):
-        self.project_tree.clear()
+        self.bag_tree.clear()
         if not self.project:
-            item=QtWidgets.QTreeWidgetItem(['No project open']);item.setDisabled(True);self.project_tree.addTopLevelItem(item);return
-        root=QtWidgets.QTreeWidgetItem([self.project.name]);root.setToolTip(0,str(self.project_path or ''));self.project_tree.addTopLevelItem(root)
+            item=QtWidgets.QTreeWidgetItem(['No project open']);item.setDisabled(True);self.bag_tree.addTopLevelItem(item);return
+        root=QtWidgets.QTreeWidgetItem([self.project.name]);root.setToolTip(0,str(self.project_path or ''));self.bag_tree.addTopLevelItem(root)
         recordings=QtWidgets.QTreeWidgetItem(['Recordings']);root.addChild(recordings)
         for bag in self.timeline.bags if self.timeline else []:
-            child=QtWidgets.QTreeWidgetItem([Path(bag.path).name]);child.setToolTip(0,bag.path);child.setData(0,QtCore.Qt.UserRole,('bag',bag.start_ns));recordings.addChild(child)
+            child=QtWidgets.QTreeWidgetItem([Path(bag.path).name]);child.setToolTip(0,bag.path);child.setData(0,QtCore.Qt.UserRole,('bag',bag.path));recordings.addChild(child)
         if not recordings.childCount():
             child=QtWidgets.QTreeWidgetItem(['No recordings']);child.setDisabled(True);recordings.addChild(child)
         topics=QtWidgets.QTreeWidgetItem(['Topics']);root.addChild(topics)
@@ -118,43 +254,124 @@ class Window(QtWidgets.QMainWindow):
         payload=item.data(0,QtCore.Qt.UserRole)
         if not payload:return
         kind,value=payload
-        if kind=='bag' and self.timeline:self.pause();self.cursor=value;self.show_cursor();self.schedule();self.save()
+        if kind=='bag' and self.timeline:self.show_bag_viewer();self.pause();self.cursor=self.timeline.position_of(value) if isinstance(self.timeline,SequenceTimeline) else next(b.start_ns for b in self.timeline.bags if b.path==value);self.show_cursor();self.schedule();self.save()
         elif kind=='image':self.image_topic.setCurrentText(value)
         elif kind=='cloud':self.cloud_topic.setCurrentText(value)
+    def recent_paths(self):
+        value=self.settings.value('recent_projects',[],type=list)
+        return [str(path) for path in value if path]
+    def remember_project(self,path):
+        path=str(Path(path).resolve());paths=[p for p in self.recent_paths() if p!=path]
+        self.settings.setValue('recent_projects',([path]+paths)[:10]);self.settings.sync();self.refresh_recent_menu()
+    def clear_recent(self):
+        self.settings.remove('recent_projects');self.settings.sync();self.refresh_recent_menu()
+    def refresh_recent_menu(self):
+        self.recent_menu.clear();paths=self.recent_paths()
+        if not paths:
+            empty=self.recent_menu.addAction('No recent projects');empty.setEnabled(False);return
+        for path in paths:
+            exists=Path(path).is_file();label=Path(path).name+' — '+str(Path(path).parent)
+            if not exists:label+=' (missing)'
+            action=self.recent_menu.addAction(label);action.setToolTip(path);action.setEnabled(exists)
+            action.triggered.connect(lambda checked=False,p=path:self.open_project_path(p))
+        self.recent_menu.addSeparator();self.recent_menu.addAction('Clear Recent Projects',self.clear_recent)
     def new_project(self):
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,'Create project',str(Path.home()/'cortex-project.cortex.json'),'Cortex project (*.cortex.json)')
         if not path:return
         if not path.endswith('.cortex.json'):path+='.cortex.json'
-        if Path(path).exists():
-            QtWidgets.QMessageBox.warning(self,'Project exists','Choose a new filename, or open the existing project.');return
-        self.pause();self.image_data=None;self.image.clear();self.image.setText('Camera image');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.project_path=Path(path);self.project=Project(self.project_path.name.removesuffix('.cortex.json'));self.timeline=None;self.generation+=1;self.min_valid_generation=self.generation;self.pending=None;self.refresh_topics();self.save();self.title.setText('Project: '+self.project.name);self.status.setText('Project created. Add a bag directory or MCAP files.')
+        try:project_path=create_project_scaffold(path)
+        except (OSError,ValueError) as exc:QtWidgets.QMessageBox.warning(self,'Cannot create project',str(exc));return
+        self.open_project_path(project_path);self.show_welcome()
     def open_project(self):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,'Open project',str(Path.home()),'Cortex project (*.cortex.json)')
         if path:self.open_project_path(path)
     def open_project_path(self,path):
+        if (self.camera_page.worker is not None and self.camera_page.worker.isRunning()) or (self.lidar_camera_page.worker is not None and self.lidar_camera_page.worker.isRunning()):
+            QtWidgets.QMessageBox.information(self,'Work in progress','Wait for camera processing to finish before switching projects.');return
         try:
             project=load_project(path);bags=[inspect_bag(x) for x in project.bags]
         except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot open project',str(e));return
-        self.pause();self.project_path=Path(path);self.project=project;self.generation+=1;self.min_valid_generation=self.generation;self.pending=None;self.timeline=Timeline(bags) if bags else None;self.title.setText('Project: '+project.name);self.refresh_topics()
-        if self.timeline:self.cursor=max(self.timeline.start_ns,min(self.timeline.end_ns,project.cursor_ns or self.timeline.start_ns));self.show_cursor();self.schedule()
+        self.pause();self.image_data=None;self.image.clear();self.image.setText('Camera image');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.project_path=Path(path);self.project=project;self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        if project.timeline_mode=='record_time':
+            bags.sort(key=lambda b:(b.start_ns,b.path));project.bags=[b.path for b in bags]
+        self.bag_infos={b.path:b for b in bags};self.timeline=SequenceTimeline(bags) if bags else None;self.title.setText('Project: '+project.name);self.update_welcome_project();self.refresh_project_files();self.refresh_topics()
+        if self.timeline:
+            if project.timeline_mode=='record_time' and project.cursor_ns is not None:
+                matches=[b for b in bags if b.start_ns<=project.cursor_ns<=b.end_ns];self.cursor=self.timeline.position_of(matches[0].path,project.cursor_ns) if matches else 0
+            else:self.cursor=max(0,min(self.timeline.end_ns,project.cursor_ns or 0))
+            project.timeline_mode='sequence';self.show_cursor();self.schedule()
         else:self.status.setText('Project has no bags. Add a bag directory or MCAP files.')
+        self.remember_project(self.project_path)
     def ensure_project(self):
         if self.project is None:QtWidgets.QMessageBox.information(self,'Create a project','Create or open a project first.');return False
         return True
     def add_directory(self):
         if not self.ensure_project():return
-        path=QtWidgets.QFileDialog.getExistingDirectory(self,'Select rosbag2 directory')
-        if path:self.add_paths([path])
+        path=QtWidgets.QFileDialog.getExistingDirectory(self,'Select a rosbag or a folder containing recordings',str(self.project_path.parent.resolve()))
+        if not path:return
+        folder=Path(path)
+        if (folder/'metadata.yaml').is_file():self.add_paths([path]);return
+        paths=sorted([str(p) for p in folder.iterdir() if (p.is_file() and p.suffix.lower()=='.mcap') or (p.is_dir() and (p/'metadata.yaml').is_file())])
+        if not paths:QtWidgets.QMessageBox.information(self,'No recordings found','Choose a rosbag directory, or a folder containing MCAP files or rosbag directories. Archives must be extracted first.');return
+        self.add_paths(paths)
     def add_files(self):
         if not self.ensure_project():return
-        paths,_=QtWidgets.QFileDialog.getOpenFileNames(self,'Select MCAP files',str(Path.home()),'MCAP (*.mcap)')
+        paths,_=QtWidgets.QFileDialog.getOpenFileNames(self,'Select MCAP files',str(self.project_path.parent.resolve()),'MCAP (*.mcap)')
         if paths:self.add_paths(paths)
     def add_paths(self,paths):
-        try:
-            resolved=[str(Path(p).resolve()) for p in paths];new=[p for p in resolved if p not in self.project.bags];new=list(dict.fromkeys(new));infos=[inspect_bag(p) for p in self.project.bags+new]
-        except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot add bag',str(e));return
+        resolved=[str(Path(p).resolve()) for p in paths];new=[p for p in resolved if p not in self.project.bags];new=list(dict.fromkeys(new))
         if not new:return
-        self.pause();self.project.bags.extend(new);self.timeline=Timeline(infos);self.generation+=1;self.pending=None;self.refresh_topics();self.cursor=self.timeline.start_ns if self.project.cursor_ns is None else max(self.timeline.start_ns,min(self.timeline.end_ns,self.project.cursor_ns));self.show_cursor();self.save();self.schedule()
+        progress=QtWidgets.QProgressDialog('Inspecting recordings…','Cancel',0,len(new),self);progress.setWindowTitle('Add recordings');progress.setWindowModality(QtCore.Qt.WindowModal);progress.setMinimumDuration(0);infos=[]
+        try:
+            for i,p in enumerate(new):
+                progress.setLabelText(f'Inspecting {i+1}/{len(new)}: {Path(p).name}');progress.setValue(i);QtWidgets.QApplication.processEvents()
+                if progress.wasCanceled():return
+                infos.append(inspect_bag(p))
+        except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot add bag',str(e));return
+        finally:progress.close()
+        self.pause();self.project.bags.extend(new);self.bag_infos.update({b.path:b for b in infos});self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]);self.generation+=1;self.pending=None;self.refresh_topics();self.cursor=self.timeline.start_ns if self.project.cursor_ns is None else max(self.timeline.start_ns,min(self.timeline.end_ns,self.project.cursor_ns));self.show_cursor();self.save();self.schedule()
+    def tree_menu(self,pos):
+        item=self.bag_tree.itemAt(pos)
+        if item:self.bag_tree.setCurrentItem(item)
+        menu=QtWidgets.QMenu(self);menu.addAction('Add bag folder…',self.add_directory);menu.addAction('Add MCAP files…',self.add_files)
+        payload=item.data(0,QtCore.Qt.UserRole) if item else None
+        if payload and payload[0]=='bag':
+            menu.addSeparator();menu.addAction('Move up',lambda:self.move_selected(-1));menu.addAction('Move down',lambda:self.move_selected(1));menu.addAction('Remove from project',self.remove_selected)
+        menu.exec_(self.bag_tree.viewport().mapToGlobal(pos))
+    def selected_bag(self):
+        item=self.bag_tree.currentItem();payload=item.data(0,QtCore.Qt.UserRole) if item else None
+        return payload[1] if payload and payload[0]=='bag' else None
+    def move_selected(self,delta):
+        path=self.selected_bag()
+        if path is None:return
+        old=self.project.bags.index(path);new=max(0,min(len(self.project.bags)-1,old+delta));self.reorder_bag(old,new)
+    def reorder_drop(self,source,target,after):
+        if source==target:return
+        old=self.project.bags.index(source);new=self.project.bags.index(target)+(1 if after else 0)
+        if old<new:new-=1
+        self.reorder_bag(old,new)
+    def reorder_bag(self,old,new):
+        if old==new:return
+        current_bag,record_time=self.timeline.resolve(self.cursor);self.pause();move_bag(self.project,old,new)
+        self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]);self.cursor=self.timeline.position_of(current_bag.path,record_time);self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        selected=self.project.bags[new];self.refresh_tree();self.select_bag_in_tree(selected);self.show_cursor();self.save();self.schedule()
+    def select_bag_in_tree(self,path):
+        root=self.bag_tree.topLevelItem(0)
+        if not root or not root.childCount():return
+        parent=root.child(0)
+        for i in range(parent.childCount()):
+            item=parent.child(i);payload=item.data(0,QtCore.Qt.UserRole)
+            if payload and payload==('bag',path):self.bag_tree.setCurrentItem(item);self.bag_tree.scrollToItem(item);return
+    def remove_selected(self):
+        path=self.selected_bag()
+        if path is None:return
+        current_bag,record_time=self.timeline.resolve(self.cursor);self.pause();index=self.project.bags.index(path);self.project.bags.pop(index);self.bag_infos.pop(path,None);self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        self.timeline=SequenceTimeline([self.bag_infos[p] for p in self.project.bags]) if self.project.bags else None
+        if self.timeline:
+            next_path=current_bag.path if current_bag.path in self.project.bags else self.project.bags[min(index,len(self.project.bags)-1)]
+            self.cursor=self.timeline.position_of(next_path,record_time if next_path==current_bag.path else None);self.refresh_topics();self.select_bag_in_tree(next_path);self.show_cursor();self.save();self.schedule()
+        else:
+            self.cursor=0;self.refresh_topics();self.image_data=None;self.image.clear();self.image.setText('No recordings in project');self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=3,pxMode=True);self.timestamps.clear();self.slider.setValue(0);self.time_label.setText('00:00.000');self.status.setText('Recording removed from project; source file was not changed.');self.save()
     def refresh_topics(self):
         topics={}
         if self.timeline:
@@ -227,8 +444,12 @@ class Window(QtWidgets.QMainWindow):
         self.timestamps.setText(describe('Camera',image)+'  |  '+describe('LiDAR',cloud)+'  (nanoseconds)');self.timestamps.setToolTip(self.timestamps.text())
     def render_image(self):
         if self.image_data is not None:self.image.setPixmap(QtGui.QPixmap.fromImage(self.image_data).scaled(self.image.size(),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
-    def resizeEvent(self,event):super().resizeEvent(event);self.render_image()
+    def resizeEvent(self,event):
+        super().resizeEvent(event);self.render_image()
+        if hasattr(self,'project_toggle'):QtCore.QTimer.singleShot(0,self.position_panel_arrows)
     def closeEvent(self,event):
+        if (self.camera_page.worker is not None and self.camera_page.worker.isRunning()) or (self.lidar_camera_page.worker is not None and self.lidar_camera_page.worker.isRunning()):
+            QtWidgets.QMessageBox.information(self,'Work in progress','Wait for camera calibration processing to finish before closing.');event.ignore();return
         self.pause();self.save();self.worker_thread.quit();self.worker_thread.wait();super().closeEvent(event)
 
 def main():

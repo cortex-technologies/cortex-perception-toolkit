@@ -20,3 +20,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([x.path for x in t.overlapping(175)],['/a','/b'])
         self.assertEqual(t.overlapping(275),[])
         self.assertEqual(t.gaps,[(250,300)])
+
+class SequenceTests(unittest.TestCase):
+    def test_user_order_controls_virtual_playback_and_original_times(self):
+        from cortex_perception.timeline import SequenceTimeline
+        a=BagInfo('/a',1000,1100,{}); b=BagInfo('/b',5000,5200,{})
+        timeline=SequenceTimeline([b,a])
+        self.assertEqual(timeline.end_ns,300)
+        self.assertEqual(timeline.resolve(50),(b,5050))
+        self.assertEqual(timeline.resolve(250),(a,1050))
+        self.assertEqual(timeline.position_of('/a',1050),250)
+    def test_project_reorder_is_independent_and_persistent(self):
+        from cortex_perception.project import move_bag
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'p.cortex.json';project=Project('P',['/a','/b','/c']);move_bag(project,2,0);save_project(p,project)
+            self.assertEqual(load_project(p).bags,['/c','/a','/b'])
+
+class LegacyProjectTests(unittest.TestCase):
+    def test_old_projects_keep_record_time_marker_for_safe_migration(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'old.cortex.json'
+            path.write_text(json.dumps({'name':'old','bags':['/a'],'image_topic':'','cloud_topic':'','cursor_ns':123,'version':1}))
+            self.assertEqual(load_project(path).timeline_mode,'record_time')
