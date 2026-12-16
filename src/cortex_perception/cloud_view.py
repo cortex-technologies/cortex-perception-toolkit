@@ -4,9 +4,9 @@ import pyqtgraph.opengl as gl
 from PyQt5 import QtCore, QtGui, QtWidgets
 from . import theme
 
-# Lightness rises steadily, so brighter always means a higher value even without colour vision.
+# Lightness rises steadily, so brighter always means a higher value even without color vision.
 RAMP=np.array([[.22,.27,.48],[.24,.45,.66],[.28,.67,.66],[.71,.80,.50],[1.,.95,.78]],dtype=np.float32)
-COLOR_MODES=('Intensity','Height','Grey')
+COLOR_MODES=('Intensity','Height','Gray')
 SELECTED=(.25,.62,1.,1.);PLANE=(1.,.30,.25,1.)
 
 def ramp_colors(values):
@@ -16,13 +16,13 @@ def ramp_colors(values):
     return colors
 
 def display_colors(xyz,grey,mode):
-    """Colours for a decoded cloud; grey is the normalised intensity from decode_cloud."""
-    if mode=='Grey' or not len(xyz):return np.asarray(grey).copy()
+    """Colors for a decoded cloud; grey is the normalized intensity from decode_cloud."""
+    if mode=='Gray' or not len(xyz):return np.asarray(grey).copy()
     if mode=='Intensity':return ramp_colors((np.asarray(grey)[:,0]-.15)/.85)
     z=xyz[:,2];low,high=np.percentile(z,[2,98]);return ramp_colors((z-low)/max(float(high-low),1e-6))
 
 class CloudView(gl.GLViewWidget):
-    """Opaque depth-tested points, so dense areas keep their colour and highlights stay visible."""
+    """Opaque depth-tested points, so dense areas keep their color and highlights stay visible."""
     rectangle_selected=QtCore.pyqtSignal(object)
     def __init__(self,selectable=False,point_size=2):
         super().__init__();self.selectable=selectable;self.point_size=point_size;self.rubber=QtWidgets.QRubberBand(QtWidgets.QRubberBand.Rectangle,self);self.start=None

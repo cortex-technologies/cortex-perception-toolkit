@@ -19,7 +19,7 @@ def bag_segments(timeline):
     return [Segment(a/total,b/total,f'{i+1}  {Path(bag.path).name}','',f'{i+1}. {Path(bag.path).name}\n{(b-a)/1e9:.1f} s') for i,(bag,a,b) in enumerate(zip(timeline.bags,timeline.starts,ends))]
 
 def state_segments(states,noun='Frame'):
-    """One equal cell per dataset item, coloured by its decision."""
+    """One equal cell per dataset item, colored by its decision."""
     n=len(states);return [Segment(i/n,(i+1)/n,'',s,f'{noun} {i+1}: {s}') for i,s in enumerate(states)]
 
 class Track(QtWidgets.QSlider):

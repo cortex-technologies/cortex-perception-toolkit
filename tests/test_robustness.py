@@ -29,7 +29,7 @@ class MissingRecordingTests(unittest.TestCase):
             self.assertEqual(warning.call_count,1);self.assertIn(missing,w.project.bags);self.assertEqual([b.path for b in w.timeline.bags],[good]);self.assertEqual(w.missing_bags,[missing])
             self.assertEqual(w.windowTitle(),'Survey - Cortex Perception')
             recordings=w.bag_tree.topLevelItem(0).child(0);texts=[recordings.child(i).text(0) for i in range(recordings.childCount())]
-            self.assertIn('good.mcap',texts);self.assertIn('missing.mcap (missing)',texts)
+            self.assertTrue(any('good.mcap' in text for text in texts));self.assertTrue(any('missing.mcap (missing)' in text for text in texts));self.assertTrue(texts[0].startswith('1  '))
             missing_item=next(recordings.child(i) for i in range(recordings.childCount()) if 'missing' in recordings.child(i).text(0))
             w.tree_activated(missing_item,0)
             w.save();saved=load_project(p);self.assertIn(missing,saved.bags);self.assertIn(good,saved.bags)
@@ -83,6 +83,71 @@ class MissingRecordingTests(unittest.TestCase):
             w.save();saved=load_project(p);self.assertEqual((saved.bags,saved.image_topic,saved.cloud_topic,saved.cursor_ns),([bag],'/camera','/cloud',500))
             with patch('cortex_perception.app.inspect_bag',return_value=BagInfo(bag,0,1000,{'/camera':IMAGE,'/cloud':CLOUD})):w.add_paths([bag])
             self.assertEqual(w.project.bags,[bag]);self.assertEqual(w.missing_bags,[]);self.assertEqual(w.cursor,500);self.assertEqual(w.image_topic.currentText(),'/camera')
+
+class BatchTwoTests(unittest.TestCase):
+    def test_recoloring_does_not_read_the_recording_again(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            w.project=Project('P');w.project_path=root/'p.cortex.json'
+            w.cloud_data=(np.array([[0,0,0],[0,0,1]],np.float32),np.ones((2,4),np.float32))
+            w.cloud_color.setCurrentText('Intensity');intensity=w.view.scatter.color.copy();before=w.generation
+            w.cloud_color.setCurrentText('Height');height=w.view.scatter.color.copy()
+            self.assertEqual(w.generation,before);self.assertFalse(np.array_equal(intensity,height))
+    def test_keep_shortcut_is_ignored_when_the_target_was_not_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);panel=w.camera_page
+            frame={'filename':'x.jpg','decision':'reject','detected':False,'corners':[],'corner_count':0,'sharpness':0,'coverage':0}
+            panel.directory=root;panel.manifest={'frames':[frame]};panel.list.addItem(panel.frame_item(0,frame))
+            with patch.object(panel,'select'),patch('cortex_perception.camera_panel.save_dataset') as save:
+                panel.list.setCurrentRow(0)
+                shortcut=next(s for s in panel.findChildren(QtWidgets.QShortcut) if s.key().toString()=='K')
+                shortcut.activated.emit()
+            self.assertEqual(frame['decision'],'reject');save.assert_not_called()
+    def test_keep_and_fit_need_a_plane_pose_and_selection(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            w=Window(settings=settings(Path(d)));self.addCleanup(w.close);panel=w.lidar_camera_page
+            panel.pair=None;panel.pose=None;panel.fit=None;panel.update_keep()
+            self.assertFalse(panel.keep_button.isEnabled());self.assertIn('Load a pair',panel.keep_button.toolTip())
+            panel.pair=(1,2,3,4,5);panel.update_keep();self.assertFalse(panel.keep_button.isEnabled());self.assertIn('Fit the board plane',panel.keep_button.toolTip())
+            panel.pose={};panel.fit=None;panel.update_keep();self.assertIn('Fit the board plane first',panel.keep_button.toolTip())
+            panel.pose=None;panel.fit={};panel.update_keep();self.assertIn('Estimate the camera board pose',panel.keep_button.toolTip())
+            panel.pose={};panel.fit={};panel.update_keep();self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Keep (K)')
+            panel.selection=None;panel.update_fit();self.assertFalse(panel.fit_button.isEnabled())
+            panel.selection=np.array([True,False]);panel.update_fit();self.assertTrue(panel.fit_button.isEnabled())
+    def test_track_states_follow_decisions_in_both_panels(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None
+            frames=[{'filename':f'{i}.jpg','decision':decision,'detected':True,'corners':[],'corner_count':4,'sharpness':1,'coverage':0} for i,decision in enumerate(('keep','reject','unreviewed'))]
+            camera=w.camera_page
+            with patch.object(camera,'select'):camera.set_dataset(root/'camera_calibration'/'cam',{'frames':frames})
+            self.assertEqual([segment.state for segment in camera.slider.segments],['keep','reject','unreviewed'])
+            with patch.object(camera,'select'),patch('cortex_perception.camera_panel.save_dataset'):
+                camera.list.setCurrentRow(1);camera.mark('keep')
+            self.assertEqual([segment.state for segment in camera.slider.segments],['keep','keep','unreviewed'])
+            bag=BagInfo('/data/a.mcap',0,1_000_000_000,{'/camera':IMAGE,'/cloud':CLOUD});w.timeline=SequenceTimeline([bag]);w.project=Project('P')
+            lidar=w.lidar_camera_page
+            pairs=[{'sample_source':bag.path,'sample_record_ns':1000,'image_source':bag.path,'image_record_ns':1000,'cloud_source':bag.path,'cloud_record_ns':2000},{'sample_source':bag.path,'sample_record_ns':3000,'image_source':bag.path,'image_record_ns':3000,'cloud_source':bag.path,'cloud_record_ns':4000}]
+            lidar.dataset={'version':1,'camera_topic':'/camera','cloud_topic':'/cloud','max_skew_ns':50_000_000,'pairs':pairs};lidar.dataset_index=0
+            lidar.reviews={'a':{'source':bag.path,'image_record_ns':1000,'lidar_record_ns':2000,'decision':'keep'}}
+            lidar.refresh_track();self.assertEqual([segment.state for segment in lidar.slider.segments],['keep','unreviewed'])
+            lidar.dataset=None;lidar.window.timeline=SequenceTimeline([bag]);lidar.refresh_track()
+            self.assertEqual(len(lidar.slider.segments),1);self.assertIn('a.mcap',lidar.slider.segments[0].label)
+
+class SavedResultTests(unittest.TestCase):
+    def test_result_belongs_to_the_open_dataset_and_flags_changed_decisions(self):
+        import hashlib,json
+        from cortex_perception.camera_panel import HOLDOUT_NOTE
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);w=Window(settings=settings(root));self.addCleanup(w.close);panel=w.camera_page
+            frame=lambda:{'filename':'0.jpg','decision':'keep','detected':True,'corner_count':0,'corners':[],'sharpness':1.,'coverage':.1}
+            a=root/'a';b=root/'b';a.mkdir();b.mkdir()
+            fingerprint=hashlib.sha256(json.dumps([('0.jpg','keep')]).encode()).hexdigest()
+            (a/'calibration.json').write_text(json.dumps({'train_count':8,'holdout_count':2,'train_rms_px':.1234,'holdout_mean_rms_px':.2,'decision_fingerprint':fingerprint}))
+            panel.set_dataset(a,{'frames':[frame()]});self.assertIn('0.123 px over 8',panel.result.text());self.assertNotIn('changed',panel.result.text())
+            panel.mark('reject');self.assertIn('changed',panel.result.text())
+            panel.set_dataset(b,{'frames':[frame()]});self.assertEqual(panel.result.text(),HOLDOUT_NOTE)
 
 class PanelBugTests(unittest.TestCase):
     def test_dataset_refresh_restores_topics_and_cursor(self):

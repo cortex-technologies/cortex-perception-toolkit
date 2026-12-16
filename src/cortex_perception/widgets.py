@@ -1,10 +1,67 @@
-"""Shared Qt widgets: BGR image display and calibration board fields."""
+"""Shared Qt widgets: page chrome, image display and calibration board fields."""
 import cv2
 from PyQt5 import QtCore, QtGui, QtWidgets
+from . import theme
 from .camera_calibration import Board
 
 def to_qimage(bgr):
     rgb=cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB);h,w=rgb.shape[:2];return QtGui.QImage(rgb.data,w,h,rgb.strides[0],QtGui.QImage.Format_RGB888).copy()
+
+def page_header(title,window):
+    """Tall page bar with a back button; callers append their own controls."""
+    frame=QtWidgets.QFrame();frame.setObjectName('toolbar');frame.setFixedHeight(48)
+    row=QtWidgets.QHBoxLayout(frame);row.setContentsMargins(12,0,12,0);row.setSpacing(8)
+    back=QtWidgets.QToolButton();back.setIcon(theme.icon('left'));back.setToolTip('Back to project home');back.clicked.connect(window.show_welcome);row.addWidget(back)
+    label=QtWidgets.QLabel(title);label.setObjectName('heading');row.addWidget(label);row.addStretch(1)
+    return frame,row
+
+def footer():
+    frame=QtWidgets.QFrame();frame.setObjectName('footer');frame.setFixedHeight(34)
+    row=QtWidgets.QHBoxLayout(frame);row.setContentsMargins(40,0,40,0);row.setSpacing(16)
+    return frame,row
+
+def views_splitter():
+    """Sensor views side by side, flush with the window edges."""
+    split=QtWidgets.QSplitter(QtCore.Qt.Horizontal);split.setObjectName('views');split.setHandleWidth(4);split.setChildrenCollapsible(False);return split
+
+def view_column(head,view):
+    column=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(column);layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
+    layout.addWidget(head) if isinstance(head,QtWidgets.QWidget) else layout.addLayout(head);layout.addWidget(view,1);return column
+
+class ElidedLabel(QtWidgets.QLabel):
+    """One line that shortens with an ellipsis instead of being cut off or widening the window."""
+    def __init__(self,text=''):
+        super().__init__(text);self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Preferred)
+    def paintEvent(self,event):
+        painter=QtGui.QPainter(self);area=self.contentsRect();painter.drawText(area,QtCore.Qt.AlignVCenter|QtCore.Qt.AlignLeft,self.fontMetrics().elidedText(self.text(),QtCore.Qt.ElideRight,area.width()))
+
+def caption(text):
+    label=ElidedLabel(text);label.setObjectName('secondary');label.setFixedHeight(36);label.setContentsMargins(12,0,12,0);label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed);return label
+
+class Inspector(QtWidgets.QFrame):
+    """Fixed side panel: one scrollable column of labelled rows."""
+    def __init__(self,parent=None):
+        super().__init__(parent);self.setObjectName('inspector');self.setFixedWidth(320)
+        outer=QtWidgets.QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
+        self.scroll=QtWidgets.QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);outer.addWidget(self.scroll)
+        body=QtWidgets.QWidget();self.scroll.setWidget(body);self.vbox=QtWidgets.QVBoxLayout(body);self.vbox.setContentsMargins(16,16,16,48);self.vbox.setSpacing(8)
+        self.sections=0
+    def fit(self,widget):
+        policy=widget.sizePolicy();policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored);widget.setSizePolicy(policy);return widget
+    def section(self,title):
+        if self.sections:self.vbox.addSpacing(16)
+        self.sections+=1
+        label=QtWidgets.QLabel(title);label.setObjectName('section');self.vbox.addWidget(label);return label
+    def field(self,label,widget):
+        row=QtWidgets.QHBoxLayout();row.setSpacing(8)
+        text=QtWidgets.QLabel(label);text.setObjectName('field');text.setFixedWidth(84);row.addWidget(text);row.addWidget(self.fit(widget),1)
+        self.vbox.addLayout(row);return row
+    def row(self,*widgets):
+        row=QtWidgets.QHBoxLayout();row.setSpacing(8)
+        for widget in widgets:row.addWidget(self.fit(widget),1)
+        self.vbox.addLayout(row);return row
+    def add(self,widget):self.vbox.addWidget(self.fit(widget))
+    def finish(self):self.vbox.addStretch(1)
 
 class ImageView(QtWidgets.QLabel):
     def __init__(self,text='',parent=None):
