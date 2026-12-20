@@ -58,10 +58,11 @@ class Window(QtWidgets.QMainWindow):
     def build_ui(self):
         self.setStyleSheet(theme.stylesheet())
         file_menu=self.menuBar().addMenu('File')
-        for text,fn,shortcut in [('New project…',self.new_project,'Ctrl+N'),('Open project…',self.open_project,'Ctrl+O'),('Save project',self.save,'Ctrl+S'),(None,None,None),('Add bag folder…',self.add_directory,None),('Add MCAP files…',self.add_files,None),(None,None,None),('Exit',self.close,'Ctrl+Q')]:
+        for text,fn,shortcut in [('New project…',self.new_project,'Ctrl+N'),('Open project…',self.open_project,'Ctrl+O'),('Save project',self.save,'Ctrl+S'),('Close project',self.close_project,'Ctrl+W'),(None,None,None),('Add bag folder…',self.add_directory,None),('Add MCAP files…',self.add_files,None),(None,None,None),('Exit',self.close,'Ctrl+Q')]:
             if text is None:file_menu.addSeparator();continue
             action=file_menu.addAction(text);action.triggered.connect(fn)
             if shortcut:action.setShortcut(shortcut)
+            if text=='Close project':self.close_project_action=action;action.setEnabled(False)
             if text=='Open project…':
                 self.recent_menu=file_menu.addMenu('Open recent');self.recent_menu.aboutToShow.connect(self.refresh_recent_menu)
         self.refresh_recent_menu()
@@ -160,7 +161,7 @@ class Window(QtWidgets.QMainWindow):
             self.welcome_project.setText(self.project.name);self.welcome_detail.setText(str(self.project_path.parent) if self.project_path else '')
         else:
             self.welcome_project.setText('Cortex Perception');self.welcome_detail.setText('Inspect ROS 2 recordings and calibrate cameras and LiDAR')
-        self.welcome_new.setVisible(self.project is None);self.welcome_open.setVisible(self.project is None)
+        self.welcome_new.setVisible(self.project is None);self.welcome_open.setVisible(self.project is None);self.close_project_action.setEnabled(self.project is not None)
 
     def refresh_recent_list(self):
         if not hasattr(self,'recent_layout'):return
@@ -227,7 +228,7 @@ class Window(QtWidgets.QMainWindow):
         self.clear_panels_under(path)
         self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
         if closing:
-            self.project=None;self.project_path=None;self.timeline=None;self.bag_infos={};self.missing_bags=[];self.cloud_data=None;self.camera_page.clear_dataset();self.lidar_camera_page.reset();self.image.set_message('Camera image');self.view.clear_cloud();self.timestamps.clear();self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.workspace_stack.setCurrentWidget(self.welcome_page);self.update_welcome_project();self.update_title();self.refresh_tree();return
+            self.clear_project();return
         if linked:
             self.project.bags=[p for p in self.project.bags if p not in linked]
             for bag in linked:
@@ -305,6 +306,19 @@ class Window(QtWidgets.QMainWindow):
     def open_project(self):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,'Open project',str(Path.home()),'Cortex project (*.cortex.json)')
         if path:self.open_project_path(path)
+    def close_project(self):
+        if not self.project:return
+        if any(worker and worker.isRunning() for worker in (self.camera_page.worker,self.lidar_camera_page.worker)):
+            QtWidgets.QMessageBox.information(self,'Work in progress','Wait for camera or LiDAR processing to finish before closing the project.');return
+        self.pause()
+        if not self.save() and QtWidgets.QMessageBox.question(self,'Project not saved',f'The project file could not be saved. Close the project anyway?\n\n{self.project_path}',QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No,QtWidgets.QMessageBox.No)!=QtWidgets.QMessageBox.Yes:return
+        self.clear_project()
+    def clear_project(self):
+        self.pause();close_readers();self.generation+=1;self.min_valid_generation=self.generation;self.pending=None
+        self.project=None;self.project_path=None;self.timeline=None;self.cursor=0;self.bag_infos={};self.missing_bags=[];self.cloud_data=None
+        self.camera_page.clear_dataset();self.camera_page.refresh();self.lidar_camera_page.reset();self.lidar_camera_page.refresh()
+        self.image.set_message('Open a project and add a recording to inspect camera data.');self.view.clear_cloud();self.timestamps.clear();self.timestamps.setToolTip('');self.slider.setValue(0);self.time_label.setText('00:00.000');self.status.setText('No project open.');self.status.setToolTip('')
+        self.sidebar_action.setChecked(False);self.sidebar_action.setEnabled(False);self.workspace_stack.setCurrentWidget(self.welcome_page);self.update_welcome_project();self.update_title();self.refresh_topics();self.refresh_recent_menu();QtCore.QTimer.singleShot(0,self.position_panel_arrows)
     def make_timeline(self):
         bags=[self.bag_infos[p] for p in self.project.bags if p in self.bag_infos]
         return SequenceTimeline(bags) if bags else None
@@ -454,7 +468,8 @@ class Window(QtWidgets.QMainWindow):
         if self.project and self.project_path:
             if self.timeline or not self.missing_bags:self.project.cursor_ns=self.cursor if self.timeline else None
             try:save_project(self.project_path,self.project)
-            except OSError as e:self.status.setText('Project save failed: '+str(e))
+            except OSError as e:self.status.setText('Project save failed: '+str(e));return False
+        return True
     def slider_changed(self,value):
         if self.timeline:
             self.cursor=self.timeline.start_ns+round(value/1_000_000*(self.timeline.end_ns-self.timeline.start_ns));self.show_cursor();self.schedule()
