@@ -13,7 +13,7 @@ from .timeline import SequenceTimeline
 from .camera_panel import CameraPanel
 from .lidar_camera_panel import LidarCameraPanel
 from .track import Track, bag_segments
-from .widgets import ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
+from .widgets import IMAGE_HINT, ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
 
 def default_topic(topics):
     """The rig's usual topic when present, otherwise the first one; blank means 'none' and is never a default."""
@@ -104,7 +104,7 @@ class Window(QtWidgets.QMainWindow):
         for label,widget,default in (('Camera',self.image_topic,lambda:usual(self.image_topic)),('Point cloud',self.cloud_topic,lambda:usual(self.cloud_topic)),('Color',self.cloud_color,'Intensity')):
             heading.addWidget(QtWidgets.QLabel(label));heading.addWidget(widget);reset=ResetButton(widget,default);self.resets.append(reset);heading.addWidget(reset)
         split=views_splitter();layout.addWidget(split,1)
-        self.image=ImageView('Open a project and add a recording to inspect camera data.');split.addWidget(view_column(caption('Camera'),self.image))
+        self.image=ImageView('Open a project and add a recording to inspect camera data.');split.addWidget(view_column(caption('Camera'+IMAGE_HINT),self.image))
         self.view=CloudView(point_size=2);self.scatter=self.view.scatter;split.addWidget(view_column(caption('Point cloud · drag to rotate, middle-drag to pan, scroll to zoom, double-click to reset'),self.view));split.setMinimumHeight(240);split.setSizes([550,750])
         controls=QtWidgets.QHBoxLayout();controls.setContentsMargins(12,8,12,8);controls.setSpacing(8);layout.addLayout(controls)
         for name,tip,fn in (('step-back','Back 0.1 s (Left)',lambda:self.step(-100_000_000)),('play','Play (Space)',self.toggle_play),('step-forward','Forward 0.1 s (Right)',lambda:self.step(100_000_000))):

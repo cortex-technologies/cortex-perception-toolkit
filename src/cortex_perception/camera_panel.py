@@ -12,7 +12,7 @@ from .camera_calibration import sample_bags, save_dataset, load_dataset, calibra
 from .dataset_ui import confirm_resample
 from .timeline import IMAGE_TYPES, topics_of
 from .track import Track, state_segments
-from .widgets import BoardFields, ElidedLabel, ImageView, Inspector, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
+from .widgets import BoardFields, ElidedLabel, IMAGE_HINT, ImageView, Inspector, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
 
 HOLDOUT_NOTE='Every fifth kept frame is held out to check the result.'
 
@@ -52,8 +52,8 @@ class CameraPanel(QtWidgets.QWidget):
         images=QtWidgets.QWidget();image_layout=QtWidgets.QVBoxLayout(images);image_layout.setContentsMargins(0,0,0,0);image_layout.setSpacing(0)
         pair=views_splitter();image_layout.addWidget(pair,1)
         self.labels=[]
-        for text in ('Detected corners','Undistorted with latest calibration'):
-            label=ImageView('No image');pair.addWidget(view_column(caption(text),label));self.labels.append(label)
+        for i,text in enumerate(('Detected corners','Undistorted with latest calibration')):
+            label=ImageView('No image');pair.addWidget(view_column(caption(text+IMAGE_HINT if i==0 else text),label));self.labels.append(label)
         pair.setSizes([500,500])
         self.detail=ElidedLabel('Open or sample a dataset to review frames.');self.detail.setObjectName('secondary');self.detail.setWordWrap(False);self.detail.setFixedHeight(32);self.detail.setContentsMargins(12,4,12,0);image_layout.addWidget(self.detail)
         controls=QtWidgets.QHBoxLayout();controls.setContentsMargins(12,4,12,8);controls.setSpacing(8);image_layout.addLayout(controls)
@@ -104,7 +104,7 @@ class CameraPanel(QtWidgets.QWidget):
             except Exception as e:QtWidgets.QMessageBox.warning(self,'Cannot open dataset',str(e))
     def clear_dataset(self):
         self.directory=None;self.manifest=None;self.list.clear();self.count.setText('No dataset open');self.slider.set_segments([]);self.slider.setRange(0,0)
-        for label in self.labels:label.set_message('No image')
+        for label in self.labels:label.set_message('No image');label.reset_view()
         self.detail.setText('Open or sample a dataset to review frames.');self.detail.setToolTip('');self.status.setText('Open or sample a dataset to review frames.')
         self.result.setText(HOLDOUT_NOTE)
         for widget in (self.calibrate_button,self.keep_button,self.reject_button,self.prev,self.next,self.slider):widget.setEnabled(False)
