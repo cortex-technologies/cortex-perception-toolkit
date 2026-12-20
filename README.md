@@ -2,7 +2,7 @@
 
 Cortex Perception is a desktop app for looking at robot recordings (ROS 2 bags), calibrating a camera, and calibrating a camera to a LiDAR with a printed board. For camera to LiDAR, you pick the board in the point cloud, check the plane fit, and decide which pairs to keep; the app does the maths. No ROS installation is needed.
 
-[![Camera-LiDAR calibration demo: select the board, fit a plane, cut out a hand and keep the pair](docs/media/camera-lidar-demo.gif)](https://cortex-technologies.github.io/cortex-perception-toolkit/media/camera-lidar-demo.mp4)
+[![Camera-LiDAR calibration demo: select the board, fit a plane, cut out stray points and keep the pair](docs/media/camera-lidar-demo.gif)](https://cortex-technologies.github.io/cortex-perception-toolkit/media/camera-lidar-demo.mp4)
 
 Sped up; click for the full video.
 
