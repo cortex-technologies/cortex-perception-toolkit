@@ -52,7 +52,8 @@ def fit_plane(xyz, threshold, iterations=300):
     pts=xyz[best]; center=pts.mean(axis=0); _,singular,vt=np.linalg.svd(pts-center,full_matrices=False)
     if singular[1]<1e-6: raise ValueError('Plane points are nearly collinear')
     normal=vt[-1]; residual=(pts-center)@normal
-    extent=np.ptp((pts-center)@vt[:2].T,axis=0)
+    import cv2
+    _,sides,_=cv2.minAreaRect(((pts-center)@vt[:2].T).astype(np.float32));extent=np.array(sorted(sides,reverse=True),dtype=float)
     return {'normal':normal, 'center':center, 'inliers':best, 'rms_m':float(np.sqrt(np.mean(residual**2))), 'extent_m':extent}
 
 
