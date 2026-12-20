@@ -1,8 +1,8 @@
 import unittest
 import cv2
 import numpy as np
-from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_center_x, pattern_size, rectify_image, rectify_points, solve_reviews
-from cortex_perception.lidar_camera_core import board_edges, fit_plane, refine_with_edges
+from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, count_tilts, edge_error_px, group_views, oversized_plane, pair_errors, pattern_center_x, pattern_size, rectify_image, rectify_points, solve_reviews
+from cortex_perception.lidar_camera_core import board_edges, fit_plane, refine_with_edges, solve_plane_correspondences, solve_planes_robust
 from cortex_perception.camera_calibration import Board
 
 class LidarCameraTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class SheetEdgeTests(unittest.TestCase):
     def test_edge_refinement_recovers_sideways_position_better_than_planes(self):
         board=Board('checkerboard',9,6,.04,.015);width=.594
         cx=pattern_center_x(board);cy=(board.rows-1)*board.square_m/2;translation=np.array([.3,-.2,.5])
-        poses=[((0,0,0),(.02,.01,1.45)),((3,0,18),(-.05,.02,1.40)),((-3,0,-18),(.06,-.03,1.50)),((0,3,-10),(.01,.05,1.42)),((0,-3,10),(-.04,-.04,1.48)),((2,2,18),(.04,.04,1.38)),((-2,2,-18),(-.06,.03,1.52)),((2,-2,14),(.05,-.05,1.46)),((-2,-2,-14),(-.02,.06,1.44))]
+        poses=[((0,0,0),(.02,.01,1.45)),((10,0,14),(-.05,.02,1.40)),((-10,0,-14),(.06,-.03,1.50)),((0,10,-10),(.01,.05,1.42)),((0,-10,10),(-.04,-.04,1.48)),((8,8,14),(.04,.04,1.38)),((-8,8,-14),(-.06,.03,1.52)),((8,-8,12),(.05,-.05,1.46)),((-8,-8,-12),(-.02,.06,1.44))]
         for euler,center in poses:self.assertLessEqual(np.linalg.norm(np.radians(euler)),np.radians(20))
         rng=np.random.default_rng(7);rows=[]
         for index,(euler,center) in enumerate(poses):
@@ -169,3 +169,84 @@ class WrongPlaneTests(unittest.TestCase):
     def test_distance_check(self):
         from cortex_perception.lidar_camera import board_distances
         self.assertTrue(board_distances([0,0,1.17],[1.34,-2.73,1.47])[2]);self.assertFalse(board_distances([-.1,0,.9],[.09,-.97,.1])[2])
+
+
+class ViewGroupingTests(unittest.TestCase):
+    def rows(self):
+        import cv2
+        rows=[]
+        for ax,ay in ((0,0),(.4,0),(-.4,.2),(.1,-.4)):
+            n=cv2.Rodrigues(np.array([ax,ay,0.]))[0][:,2]
+            rows.append({'camera_normal':n.tolist(),'camera_center':[.1*ax,-.1*ay,2.]})
+        return rows
+    def test_three_copies_count_as_one_view_and_one_tilt(self):
+        row=self.rows()[1];rows=[row,row,row]
+        self.assertEqual(group_views(rows),[0,0,0]);self.assertEqual(count_tilts(rows),1)
+    def test_same_tilt_at_a_new_place_is_a_new_view_but_not_a_new_tilt(self):
+        row=self.rows()[2];moved={**row,'camera_center':[row['camera_center'][0]+.2,row['camera_center'][1],row['camera_center'][2]]}
+        self.assertEqual(group_views([row,moved]),[0,1]);self.assertEqual(count_tilts([row,moved]),1)
+    def test_solver_refuses_too_few_tilts(self):
+        rows=self.rows();copies=[rows[0],rows[0],rows[1]]
+        for row in copies:row['plane']={'normal':row['camera_normal'],'center':row['camera_center']};row['decision']='keep'
+        with self.assertRaisesRegex(ValueError,'show only 2 clearly different board tilts. At least 3 are needed. Tilt the board another way.'):
+            solve_reviews(copies)
+        fixed=[rows[0],rows[1],rows[2]]
+        for row in fixed:row['plane']={'normal':row['camera_normal'],'center':row['camera_center']};row['decision']='keep'
+        result=solve_reviews(fixed);self.assertEqual(result['tilt_count'],3)
+    def test_group_weights_keep_ten_copies_equal_to_one(self):
+        rows,R,t=WrongPlaneTests().rows()
+        one=solve_reviews(rows)
+        ten=solve_reviews(rows+[dict(rows[0]) for _ in range(9)])
+        self.assertEqual(ten['pair_count'],17);self.assertGreater(ten['view_count'],1)
+        np.testing.assert_allclose(ten['rotation'],one['rotation'],atol=1e-7)
+        np.testing.assert_allclose(ten['translation_m'],one['translation_m'],atol=1e-7)
+        normals=np.eye(3);weights=[1.,2.,3.]
+        R1,t1=solve_plane_correspondences(normals,normals,np.ones(3),np.ones(3))
+        R2,t2=solve_plane_correspondences(normals,normals,np.ones(3),np.ones(3),weights=weights)
+        np.testing.assert_allclose(R1,R2,atol=1e-12);np.testing.assert_allclose(t1,t2,atol=1e-12)
+        R3,t3=solve_planes_robust(normals,normals,np.ones(3),np.ones(3),weights=weights)
+        np.testing.assert_allclose(R1,R3,atol=1e-12);np.testing.assert_allclose(t1,t3,atol=1e-12)
+
+
+class EdgeErrorTests(unittest.TestCase):
+    def row(self,tilt=(.05,-.03,.02),translation=(.05,-.03,.1),jitter=0.,swapped=False):
+        import cv2
+        from cortex_perception.camera_calibration import Board
+        board=Board('checkerboard',9,6,.04,.015);data=board.to_dict();width=.594;cx=.16;cy=(6-1)*.04/2
+        R=np.eye(3);t=np.asarray(translation,float);Rb=cv2.Rodrigues(np.asarray(tilt,float))[0];tb=np.array([.15,-.08,1.5])
+        left=[];right=[];mids=[];rng=np.random.default_rng(12)
+        for y in np.array([-.12,-.06,0,.06,.12])+cy:
+            for x,store in ((cx-width/2,left),(cx+width/2,right),(cx,mids)):
+                pc=Rb@np.array([x,y,0.])+tb;pl=R.T@(pc-t)
+                if store is not mids:pl=pl+jitter*rng.normal(size=3)
+                store.append(pl)
+        normal=Rb[:,2];center=Rb@np.array([cx,cy,0.])+tb;cn=normal if normal@center>0 else -normal
+        pcenter=R.T@(center-t);pnormal=R.T@normal
+        if pnormal@pcenter<0:pnormal=-pnormal
+        edges={'left':np.array(right if swapped else left).tolist(),'right':np.array(left if swapped else right).tolist(),'midpoints':np.array(mids).tolist()}
+        return {'id':'r','decision':'keep','camera_normal':cn.tolist(),'camera_center':center.tolist(),'plane':{'normal':pnormal.tolist(),'center':pcenter.tolist()},'camera_rvec':cv2.Rodrigues(Rb)[0].ravel().tolist(),'camera_tvec':tb.tolist(),'board':data,'sheet_width_m':width,'edges':edges,'plane_points_m':np.array(left+right).tolist()},R,t,tb
+    def K(self):return np.array([[800.,0,640.],[0,800.,360.],[0,0,1.]])
+    def test_true_transform_has_almost_no_error(self):
+        row,R,t,_=self.row();self.assertLess(edge_error_px(row,R,t,self.K()),1e-6)
+    def test_sideways_shift_matches_projected_offset(self):
+        row,R,t,tb=self.row();dx=.05;shifted=t+np.array([dx,0,0])
+        expected=800.*dx/tb[2];actual=edge_error_px(row,R,shifted,self.K())
+        self.assertAlmostEqual(actual,expected,delta=expected*.1)
+    def test_robust_to_twenty_mm_jitter_and_independent_of_side_names(self):
+        row,R,t,_=self.row(jitter=.02);swapped,_,_,_=self.row(jitter=.02,swapped=True)
+        jittered=edge_error_px(row,R,t,self.K());same=edge_error_px(swapped,R,t,self.K())
+        self.assertLess(jittered,12.);self.assertAlmostEqual(jittered,same,places=9)
+    def test_few_edge_rows_give_none(self):
+        row,R,t,_=self.row();row['edges']['left']=row['edges']['left'][:4];row['edges']['right']=row['edges']['right'][:4]
+        self.assertIsNone(edge_error_px(row,R,t,self.K()))
+    def test_pair_errors_agree_with_solve_residuals(self):
+        rows=[]
+        for tilt in ((.05,-.03,.02),(-.4,.1,.05),(.2,-.35,-.04)):
+            row,R,t,_=self.row(tilt=tilt);row['id']=len(rows);rows.append(row)
+        result=solve_reviews(rows,camera_matrix=self.K());R=np.array(result['rotation']);t=np.array(result['translation_m'])
+        for row,residual in zip(rows,result['residuals']):
+            errors=pair_errors(row,R,t,self.K())
+            for key in ('normal_error_deg','plane_error_m','side_error_m','edge_error_px'):
+                if errors[key] is None:self.assertIsNone(residual[key])
+                else:self.assertAlmostEqual(errors[key],residual[key],places=10)
+        self.assertTrue(any(residual['edge_error_px'] is not None for residual in result['residuals']))

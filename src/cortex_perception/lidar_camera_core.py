@@ -148,15 +148,34 @@ def _board_center_x(board):
     return float((data['columns']-(1 if data['kind']=='checkerboard' else 0))*data['square_m']/2)
 
 
-def _least_squares(fun,x0):
+def _validate_weights(weights,count):
+    if weights is None:return None
+    values=np.asarray(weights,dtype=float).reshape(-1)
+    if values.shape!=(count,) or not np.isfinite(values).all() or np.any(values<0):
+        raise ValueError('Weights must be finite non-negative values matching the observations')
+    return values
+
+
+def _least_squares(fun,x0,weights=None):
     x=np.asarray(x0,dtype=float).copy();lam=1e-3
-    def cost(r): return float(np.sum(2*(np.sqrt(1+r*r)-1)))
-    r=fun(x);c=cost(r)
+    if weights is not None:
+        weights=np.asarray(weights,dtype=float).reshape(-1)
+        if not np.isfinite(weights).all() or np.any(weights<0):
+            raise ValueError('Weights must be finite non-negative values matching the residuals')
+    def cost(r):
+        rho=2*(np.sqrt(1+r*r)-1)
+        return float(np.sum(rho if weights is None else weights*rho))
+    r=np.asarray(fun(x),dtype=float).reshape(-1)
+    if weights is not None and weights.shape!=r.shape:
+        raise ValueError('Weights must match the residuals')
+    c=cost(r)
     for _ in range(60):
         J=np.column_stack([(fun(x+d)-fun(x-d))/2e-6 for d in np.eye(len(x))*1e-6])
-        w=1/np.sqrt(1+r*r);H=J.T@(J*w[:,None]);g=J.T@(w*r);improved=False
+        w=1/np.sqrt(1+r*r)
+        if weights is not None:w=w*weights
+        H=J.T@(J*w[:,None]);g=J.T@(w*r);improved=False
         for _ in range(10):
-            dx=np.linalg.solve(H+lam*np.diag(np.diag(H)),-g);rn=fun(x+dx);cn=cost(rn)
+            dx=np.linalg.solve(H+lam*np.diag(np.diag(H)),-g);rn=np.asarray(fun(x+dx),dtype=float).reshape(-1);cn=cost(rn)
             if cn<c:
                 x=x+dx;r=rn;done=c-cn<1e-10*c;c=cn;lam/=5;improved=True;break
             lam*=5
@@ -164,14 +183,15 @@ def _least_squares(fun,x0):
     return x
 
 
-def refine_with_edges(R, t, rows):
+def refine_with_edges(R, t, rows, weights=None):
     """Refine a plane-only LiDAR-to-camera pose with board-plane points and sheet-edge midpoints."""
     import cv2
     R=np.asarray(R,dtype=float);t=np.asarray(t,dtype=float).reshape(-1)
     if R.shape!=(3,3) or t.shape!=(3,) or not np.isfinite(R).all() or not np.isfinite(t).all(): raise ValueError('Rotation and translation must be finite')
     if not rows: raise ValueError('At least one observation is required')
+    weights=_validate_weights(weights,len(rows))
     prepared=[]
-    for row in rows:
+    for index,row in enumerate(rows):
         try:
             rvec=np.asarray(row['camera_rvec'],dtype=float).reshape(-1);tvec=np.asarray(row['camera_tvec'],dtype=float).reshape(-1)
             board=row['board'];pts=np.asarray(row['plane_points_m'],dtype=float).reshape(-1,3)
@@ -189,21 +209,27 @@ def refine_with_edges(R, t, rows):
         if not np.isfinite(cx): raise ValueError('Board dimensions must be finite')
         if not len(pts) or not np.isfinite(pts).all(): raise ValueError('Plane points must be finite')
         if not np.isfinite(mids).all(): raise ValueError('Edge midpoints must be finite')
-        prepared.append((pts,Rb,tvec,cx,mids))
+        weight=None if weights is None else float(weights[index])
+        prepared.append((pts,Rb,tvec,cx,mids,weight))
+    blocks=[]
     def residual(x):
-        Rc=cv2.Rodrigues(x[:3])[0]@R;tc=x[3:];out=[]
-        for pts,Rb,tv,cx,mids in prepared:
+        Rc=cv2.Rodrigues(x[:3])[0]@R;tc=x[3:];out=[];blocks.clear()
+        for pts,Rb,tv,cx,mids,weight in prepared:
             z=((Rc@pts.T).T+tc-tv)@Rb
-            out.append(z[:,2]/.01/np.sqrt(len(z))*3)
+            plane=z[:,2]/.01/np.sqrt(len(z))*3;out.append(plane);blocks.append((plane.size,weight))
             if len(mids):
-                q=((Rc@mids.T).T+tc-tv)@Rb;u=q[:,0]-cx;out.append(u/.006/np.sqrt(len(u))*3)
+                q=((Rc@mids.T).T+tc-tv)@Rb;u=q[:,0]-cx;edge=u/.006/np.sqrt(len(u))*3;out.append(edge);blocks.append((edge.size,weight))
         return np.concatenate(out)
-    x=_least_squares(residual,np.r_[np.zeros(3),t])
+    residual_weights=None
+    if weights is not None:
+        probe=residual(np.r_[np.zeros(3),t])
+        residual_weights=np.concatenate([np.full(size,weight) for size,weight in blocks])
+    x=_least_squares(residual,np.r_[np.zeros(3),t],residual_weights)
     return cv2.Rodrigues(x[:3])[0]@R,x[3:]
 
 
-def solve_plane_correspondences(camera_normals, lidar_normals, camera_distances, lidar_distances):
-    """Experimental equally weighted solution p_camera = R @ p_lidar + t.
+def solve_plane_correspondences(camera_normals, lidar_normals, camera_distances, lidar_distances, weights=None):
+    """Experimental solution p_camera = R @ p_lidar + t, equally weighted unless weights are given.
 
     Input normals must be unit length and consistently oriented across sensors.
     Distances use the signed plane equation n.dot(p) = d.
@@ -214,20 +240,31 @@ def solve_plane_correspondences(camera_normals, lidar_normals, camera_distances,
     if not np.isfinite(camera).all() or not np.isfinite(lidar).all() or not np.isfinite(dc).all() or not np.isfinite(dl).all(): raise ValueError('Observations must be finite')
     if not np.allclose(np.linalg.norm(camera,axis=1),1,atol=1e-4) or not np.allclose(np.linalg.norm(lidar,axis=1),1,atol=1e-4): raise ValueError('Plane normals must be unit vectors')
     if np.linalg.matrix_rank(camera)<3: raise ValueError('Board orientations do not constrain translation')
-    u,_,vt=np.linalg.svd(camera.T@lidar); correction=np.eye(3); correction[2,2]=np.linalg.det(u@vt); rotation=u@correction@vt
-    translation=np.linalg.lstsq(camera,dc-dl,rcond=None)[0]
+    weights=_validate_weights(weights,len(camera))
+    if weights is None:
+        u,_,vt=np.linalg.svd(camera.T@lidar); correction=np.eye(3); correction[2,2]=np.linalg.det(u@vt); rotation=u@correction@vt
+        translation=np.linalg.lstsq(camera,dc-dl,rcond=None)[0]
+    else:
+        u,_,vt=np.linalg.svd((camera*weights[:,None]).T@lidar); correction=np.eye(3); correction[2,2]=np.linalg.det(u@vt); rotation=u@correction@vt
+        root=np.sqrt(weights); translation=np.linalg.lstsq(camera*root[:,None],(dc-dl)*root,rcond=None)[0]
     return rotation,translation
 
 
-def solve_planes_robust(camera_normals, lidar_normals, camera_distances, lidar_distances):
+def solve_planes_robust(camera_normals, lidar_normals, camera_distances, lidar_distances, weights=None):
     """solve_plane_correspondences reweighted so one wrong plane cannot drag the whole solution."""
     cn,ln=np.asarray(camera_normals,float),np.asarray(lidar_normals,float);offset=np.asarray(camera_distances,float)-np.asarray(lidar_distances,float)
-    R,t=solve_plane_correspondences(cn,ln,camera_distances,lidar_distances)
+    weights=_validate_weights(weights,len(cn))
+    R,t=solve_plane_correspondences(cn,ln,camera_distances,lidar_distances,weights)
     for _ in range(100):
         angle=np.degrees(np.arccos(np.clip(np.sum(cn*(ln@R.T),axis=1),-1,1)));miss=np.abs(cn@t-offset)
         wr=1/np.maximum(angle/2,1);wt=1/np.maximum(miss/.01,1)*wr  # full weight within 2 degrees and 10 mm
-        u,_,vt=np.linalg.svd((cn*wr[:,None]).T@ln);R=u@np.diag([1,1,np.linalg.det(u@vt)])@vt
-        root=np.sqrt(wt);new=np.linalg.lstsq(cn*root[:,None],offset*root,rcond=None)[0];done=np.linalg.norm(new-t)<1e-6;t=new
+        if weights is None:
+            u,_,vt=np.linalg.svd((cn*wr[:,None]).T@ln);R=u@np.diag([1,1,np.linalg.det(u@vt)])@vt
+            root=np.sqrt(wt);new=np.linalg.lstsq(cn*root[:,None],offset*root,rcond=None)[0]
+        else:
+            u,_,vt=np.linalg.svd((cn*(wr*weights)[:,None]).T@ln);R=u@np.diag([1,1,np.linalg.det(u@vt)])@vt
+            root=np.sqrt(wt*weights);new=np.linalg.lstsq(cn*root[:,None],offset*root,rcond=None)[0]
+        done=np.linalg.norm(new-t)<1e-6;t=new
         if done:break
     return R,t
 
