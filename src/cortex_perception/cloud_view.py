@@ -32,7 +32,7 @@ class CloudView(gl.GLViewWidget):
             end=np.zeros(3);end[axis]=1;self.addItem(gl.GLLinePlotItem(pos=np.array([np.zeros(3),end]),color=color,width=2,glOptions='opaque'))
     def reset_camera(self):self.setCameraPosition(pos=QtGui.QVector3D(0,0,0),distance=8,elevation=25,azimuth=45)
     def set_cloud(self,xyz,colors):self.scatter.setData(pos=xyz,color=colors,size=self.point_size,pxMode=True)
-    def clear_cloud(self):self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=(1,1,1,1),size=self.point_size,pxMode=True)
+    def clear_cloud(self):self.scatter.setData(pos=np.empty((0,3),dtype=np.float32),color=np.empty((0,4),dtype=np.float32),size=self.point_size,pxMode=True)
     def mousePressEvent(self,event):
         if self.selectable and event.button()==QtCore.Qt.LeftButton and event.modifiers() & QtCore.Qt.ShiftModifier:
             self.start=event.pos();self.rubber.setGeometry(QtCore.QRect(self.start,QtCore.QSize()));self.rubber.show();event.accept();return
