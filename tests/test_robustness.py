@@ -716,6 +716,14 @@ class RemoveZoneTests(unittest.TestCase):
             panel.pose={};panel.reviews={panel.key:{'decision':'keep'}};panel.mark_saved();panel.update_keep();self.assertFalse(panel.keep_button.isEnabled())
             with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud'):panel.remove_rectangle(self.rect())
             self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Save the new fit (K)')
+    def test_corner_removal_does_not_make_a_normal_plane_oversized(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,_=self.panel(Path(d));width,height=.594,.42;xs,ys=np.meshgrid(np.linspace(-width/2,width/2,33),np.linspace(-height/2,height/2,23));xyz=np.column_stack([xs.ravel(),ys.ravel(),np.zeros(xs.size)]).astype(np.float32)
+            panel.xyz=xyz;panel.colors=np.ones((len(xyz),4),np.float32);panel.selection=np.ones(len(xyz),bool);panel.removed=None;panel.fit=None;mask=(xyz[:,0]>width/2-.14)&(xyz[:,1]>height/2-.10)
+            with patch.object(panel.view,'set_cloud'):panel.fit_selected()
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud'):panel.remove_rectangle(self.rect())
+            self.assertIsNotNone(panel.fit);np.testing.assert_allclose(panel.fit['extent_m'],[width,height],atol=.005);self.assertFalse(panel.metrics.text().startswith('Larger than the board'))
     def test_save_and_reload_round_trip_and_old_review_without_removed(self):
         import json,numpy as np
         with tempfile.TemporaryDirectory() as d:

@@ -2,7 +2,7 @@ import unittest
 import cv2
 import numpy as np
 from cortex_perception.lidar_camera import PLANE_SIZE_LIMIT, camera_board_pose, oversized_plane, pattern_center_x, pattern_size, rectify_image, rectify_points, solve_reviews
-from cortex_perception.lidar_camera_core import board_edges, refine_with_edges
+from cortex_perception.lidar_camera_core import board_edges, fit_plane, refine_with_edges
 from cortex_perception.camera_calibration import Board
 
 class LidarCameraTests(unittest.TestCase):
@@ -22,6 +22,18 @@ class LidarCameraTests(unittest.TestCase):
     def test_pose_rejects_missing_board(self):
         with self.assertRaisesRegex(ValueError, 'not detected'):
             camera_board_pose(np.zeros((100,100,3),dtype=np.uint8),Board('checkerboard',9,6,.04,.015),np.eye(3),np.zeros(5))
+
+class PlaneFitExtentTests(unittest.TestCase):
+    def test_rotated_corner_cut_keeps_the_min_area_rectangle_size(self):
+        width,height=.594,.42;xs,ys=np.meshgrid(np.linspace(-width/2,width/2,33),np.linspace(-height/2,height/2,23));grid=np.column_stack([xs.ravel(),ys.ravel(),np.zeros(xs.size)])
+        rotation=cv2.Rodrigues(np.array([.4,-.25,.6]))[0];points=grid@rotation.T+np.array([.3,-.2,1.4]);board=Board('checkerboard',9,6,.04,.015)
+        cut=(grid[:,0]>width/2-.14)&(grid[:,1]>height/2-.10)
+        full=fit_plane(points,.01);trimmed=fit_plane(points[~cut],.01)
+        self.assertEqual(full['extent_m'].dtype,np.float64);self.assertEqual(full['extent_m'].shape,(2,))
+        np.testing.assert_allclose(full['extent_m'],[width,height],atol=.005);np.testing.assert_allclose(trimmed['extent_m'],[width,height],atol=.005)
+        self.assertFalse(oversized_plane(full['extent_m'],board));self.assertFalse(oversized_plane(trimmed['extent_m'],board))
+        np.testing.assert_allclose(trimmed['center'],points[~cut].mean(axis=0),atol=1e-9);self.assertTrue(trimmed['inliers'].all());self.assertLess(trimmed['rms_m'],1e-6)
+        self.assertAlmostEqual(abs(trimmed['normal']@rotation[:,2]),1,places=6)
 
 class PlaneSizeTests(unittest.TestCase):
     def test_defaults_for_both_targets_and_dict_input(self):
