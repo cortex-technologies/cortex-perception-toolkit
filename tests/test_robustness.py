@@ -5,6 +5,7 @@ from unittest.mock import patch
 from PyQt5 import QtCore,QtGui,QtWidgets
 from cortex_perception.app import Window
 from cortex_perception.lidar_camera_panel import EDGE_COLOR, MOUSE_HINT,SELECT_HINT
+from cortex_perception.widgets import IMAGE_HINT
 from cortex_perception.project import Project,create_project_scaffold,load_project,save_project
 from cortex_perception.timeline import BagInfo,SequenceTimeline
 
@@ -366,17 +367,17 @@ class BatchFiveTests(unittest.TestCase):
             self.assertTrue(panel.rectify.isChecked());self.assertFalse(panel.rectify.isEnabled())
     def test_caption_shows_rectified_and_returns_to_camera(self):
         with tempfile.TemporaryDirectory() as d:
-            panel,_,_=self.panel(Path(d));panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified')
-            panel.rectify.setChecked(False);self.assertEqual(panel.caption.text(),'Camera')
-            panel.rectify.setChecked(True);self.assertEqual(panel.caption.text(),'Camera · rectified')
-            panel.manual_mode();self.assertEqual(panel.caption.text(),'Camera');panel.reset();self.assertEqual(panel.caption.text(),'Camera')
+            panel,_,_=self.panel(Path(d));panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified'+IMAGE_HINT)
+            panel.rectify.setChecked(False);self.assertEqual(panel.caption.text(),'Camera'+IMAGE_HINT)
+            panel.rectify.setChecked(True);self.assertEqual(panel.caption.text(),'Camera · rectified'+IMAGE_HINT)
+            panel.manual_mode();self.assertEqual(panel.caption.text(),'Camera'+IMAGE_HINT);panel.reset();self.assertEqual(panel.caption.text(),'Camera'+IMAGE_HINT)
     def test_set_dataset_clears_the_caption(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);panel,_,_=self.panel(root);panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified')
+            root=Path(d);panel,_,_=self.panel(root);panel.analyze_camera();self.assertEqual(panel.caption.text(),'Camera · rectified'+IMAGE_HINT)
             bag=BagInfo('/data/a.mcap',0,1_000_000_000,{'/camera':IMAGE,'/cloud':CLOUD});panel.window.timeline=SequenceTimeline([bag]);panel.camera.addItems(['/camera']);panel.cloud.addItems(['/cloud'])
             pairs=[{'sample_source':'/data/a.mcap','sample_record_ns':0,'image_source':'/data/a.mcap','image_record_ns':1,'cloud_source':'/data/a.mcap','cloud_record_ns':2}]
             with patch.object(panel,'open_dataset_pair'):panel.set_dataset(root/'ds',{'version':1,'camera_topic':'/camera','cloud_topic':'/cloud','max_skew_ns':50_000_000,'pairs':pairs})
-            self.assertEqual(panel.caption.text(),'Camera')
+            self.assertEqual(panel.caption.text(),'Camera'+IMAGE_HINT)
     def test_pose_is_identical_with_the_box_on_and_off(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as d:
@@ -399,7 +400,7 @@ class BatchFiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             panel,_,_=self.panel(Path(d),intrinsics_size=(80,40))
             with patch('cortex_perception.lidar_camera_panel.rectify_image') as rectify:panel.analyze_camera()
-            rectify.assert_not_called();self.assertEqual(panel.caption.text(),'Camera');self.assertIn('Image resolution differs from camera intrinsics',panel.status.text())
+            rectify.assert_not_called();self.assertEqual(panel.caption.text(),'Camera'+IMAGE_HINT);self.assertIn('Image resolution differs from camera intrinsics',panel.status.text())
     def test_colouring_uses_the_rectified_image_and_zero_distortion(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as d:
