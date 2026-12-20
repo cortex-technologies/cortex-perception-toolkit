@@ -20,6 +20,8 @@ cd cortex-perception-toolkit
 uv run cortex-perception
 ```
 
+Press Ctrl+C in the terminal to close the app; it saves and stops cleanly, or asks for a second Ctrl+C while calibration processing is running.
+
 On first run, `uv` installs the dependencies automatically.
 
 ## Projects and recordings
