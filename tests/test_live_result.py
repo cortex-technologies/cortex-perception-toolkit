@@ -195,7 +195,7 @@ class ReadoutTests(PanelCase):
         errors=pair_errors(rows[0],np.asarray(first['rotation']),np.asarray(first['translation_m']),self.panel.intrinsics[0])
         self.assertEqual(self.panel.live_readout.values['Tilt'].text(),f"{errors['normal_error_deg']:.1f}°");self.assertEqual(self.panel.live_readout.values['Distance'].text(),f"{errors['plane_error_m']*1000:.1f} mm");self.assertEqual(self.panel.live_readout.values['Sideways'].text(),f"{errors['side_error_m']*1000:.1f} mm");self.assertEqual(self.panel.live_readout.values['Edges'].text(),f"{errors['edge_error_px']:.1f} px")
         self.panel.fit['center']=np.asarray(self.panel.fit['center'])+np.array([.003,0,0]);self.panel.review_changed=True;self.panel.update_keep()
-        self.assertEqual(self.panel.live_readout.state.text(),'in the result');self.assertNotEqual(self.panel.live_readout.values['Distance'].text(),'0.0 mm')
+        self.assertEqual(self.panel.live_readout.state.text(),'not in the result yet');self.assertNotEqual(self.panel.live_readout.values['Distance'].text(),'0.0 mm')
         same=copy.deepcopy(rows[0]);same.update(id='same',key='same',source='b.mcap',image_record_ns=501,lidar_record_ns=502);self.set_current(same,key='same')
         self.panel.review_entry()
         self.panel.reviews.pop('same',None);self.panel.update_readout()
@@ -236,7 +236,7 @@ class ReadoutTests(PanelCase):
         self.panel.analyze_camera=lambda:None
         with patch.object(panel_module,'solve_reviews',side_effect=fake):
             self.panel.decision('reject');self.assertTrue(started.wait(2))
-            self.assertEqual(self.panel.live_readout.state.text(),'updating…');self.assertFalse(self.panel.live_readout.details.isHidden())
+            self.assertEqual(self.panel.live_readout.state.text(),'updating…');self.assertFalse(self.panel.live_readout.details.isHidden());self.assertEqual(self.panel.live_readout.same_view.text(),'')
             release.set();self.wait_live()
         self.assertEqual(self.panel.result['pair_count'],3);self.assertEqual(self.panel.live_readout.state.text(),'not in the result yet')
 

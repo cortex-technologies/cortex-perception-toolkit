@@ -127,13 +127,13 @@ class LidarCameraPanel(QtWidgets.QWidget):
         inspector.section('Dataset')
         inspector.field('Camera',self.camera,lambda:self.window.project.image_topic if self.window.project else None);inspector.field('LiDAR',self.cloud,lambda:self.window.project.cloud_topic if self.window.project else None);inspector.field('Max skew',self.skew,50);inspector.field('Sample rate',self.sample_rate,.5)
         inspector.row(self.sample_button,self.dataset_button);inspector.add(self.manual_button)
+        inspector.section('Transform');inspector.add(self.solve_button);inspector.add(self.kept_label);self.live_readout=LiveReadout();inspector.add(self.live_readout);inspector.add(self.rgb);inspector.field('Color',self.cloud_mode,'Gray');inspector.field('Reviewed',self.saved)
         inspector.section('Target')
         for (label,widget),default in zip(self.boards.fields(),self.boards.defaults()):inspector.field(label,widget,default)
         self.boards.changed.connect(inspector.sync_resets)
         inspector.field('Plane fit',self.threshold,.025)
         inspector.field('Sheet width',self.sheet_width,.594)
         inspector.section('Camera intrinsics');inspector.row(self.intrinsic_button,self.intrinsic_reset);inspector.add(self.intrinsic_label);inspector.add(self.rectify)
-        inspector.section('Transform');inspector.add(self.solve_button);inspector.add(self.kept_label);self.live_readout=LiveReadout();inspector.add(self.live_readout);inspector.add(self.rgb);inspector.field('Color',self.cloud_mode,'Gray');inspector.field('Reviewed',self.saved)
         inspector.finish();body.addWidget(inspector)
         controls=QtWidgets.QHBoxLayout();controls.setContentsMargins(12,8,12,8);controls.setSpacing(8);outer.addLayout(controls);self.controls=controls
         self.prev=QtWidgets.QToolButton();self.prev.setIcon(theme.icon('step-back'));self.prev.clicked.connect(lambda:self.step(-500_000_000));controls.addWidget(self.prev)
@@ -269,14 +269,15 @@ class LidarCameraPanel(QtWidgets.QWidget):
     def same_view_text(self,row):
         if row is None or self.result is None or self.saved_state()=='keep':return ''
         if row.get('camera_normal') is None or row.get('camera_center') is None:return ''
-        rows=list(self._live_rows) if self._live_rows is not None else self.eligible_rows(self.kept_rows())
+        own={self.key,self.review_entry().get('id')}
+        rows=[x for x in (self._live_rows if self._live_rows is not None else self.eligible_rows(self.kept_rows())) if x.get('id') not in own]
         if not rows:return ''
         existing=len(set(group_views(rows)));combined=group_views(rows+[row]);assigned=combined[-1]
         if assigned>=existing:return ''
         first=next(item for item,group in zip(rows,combined) if group==assigned);number=self.review_pair_number(first)
         return f'Same view as pair {number}' if number else ''
     def pair_in_result(self):
-        if self.result is None or not self._live_rows or self.key is None:return False
+        if self.result is None or not self._live_rows or self.key is None or self.changed():return False
         entry=self.review_entry();saved=entry.get('plane') if isinstance(entry,dict) else None
         if saved is None:return False
         expected=entry.get('id') if entry.get('id') is not None else self.key
