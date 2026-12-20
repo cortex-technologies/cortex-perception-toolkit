@@ -51,6 +51,8 @@ env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb xvfb-run -a uv r
 
 The [architecture draft](docs/architecture-draft.md) describes the planned calibration work. No unvalidated extrinsic transform is included.
 
+The tutorial lives in `site/` and is published from `main` by the [Pages workflow](.github/workflows/pages.yml). Preview it locally with `uv run python -m http.server --directory site`.
+
 ## Resetting settings
 
 A small reset button appears beside any setting you change. Click it to restore the default; its tooltip shows the value. Column and row defaults follow the selected target, and topic defaults in the calibration workspaces follow the topics chosen in the Bag viewer.
