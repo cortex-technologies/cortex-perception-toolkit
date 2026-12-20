@@ -2,6 +2,8 @@
 
 **Cortex Perception** is a local desktop tool for inspecting robotics recordings and, in later stages, performing camera and LiDAR calibration. The toolkit supports bag inspection and camera intrinsic calibration. An experimental camera–LiDAR plane calibration and RGB point projection workspace is also available.
 
+Tutorial: [How camera-LiDAR calibration works](https://cortex-technologies.github.io/cortex-perception-toolkit/)
+
 ## Requirements
 
 - Ubuntu with an OpenGL-capable desktop and display driver.
@@ -13,11 +15,12 @@ Python GUI and numerical packages are installed into the repository-local `.venv
 ## Start
 
 ```bash
-cd /media/abrar/AbrarSSD/cortex-perception-toolkit
+git clone git@github.com:cortex-technologies/cortex-perception-toolkit.git
+cd cortex-perception-toolkit
 uv run cortex-perception
 ```
 
-The repo is on the external SSD, which must be mounted. On first run, `uv` installs the dependencies automatically.
+On first run, `uv` installs the dependencies automatically.
 
 ## Projects and recordings
 
