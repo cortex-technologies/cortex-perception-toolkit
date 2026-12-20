@@ -86,11 +86,29 @@ The bottom row shows the open pair's saved state: **Kept**, **Rejected** or **Un
 
 Verify the fit is the target, then use **Keep** or **Reject**; **Reset** marks the pair unreviewed. **Keep** is disabled when a kept pair is unchanged and becomes available again after a refit. If a plane was fitted, removing points refits it; if the refit fails, the removal is kept, the plane and edges are cleared, and a warning is shown. Keyboard shortcuts are F (fit), C (clear), K (keep), R (reject) and U (reset); a shortcut does nothing while its button is disabled.
 
+### Live result and readout
+
+The transform is recalculated whenever the kept pairs change: keeping a pair, rejecting or resetting a kept pair, keeping a pair again after a refit, and opening a dataset or timeline with reviews. Live updates use the same solver and checks as **Solve kept pairs**, but never open a dialog or write a file. Only **Solve kept pairs** writes `experimental_extrinsics.json`.
+
+The **Transform** section shows a compact readout under the kept label:
+
+- `3 kept · 3 views · 3 tilts` (for example) counts the kept pairs, their views and clearly different board tilts. Pairs with the same board normal within 8 degrees and board centre within 15 cm count as one view; duplicate views share weight so repeated copies pull as much as one pair. At least three clearly different tilts are needed.
+- **This pair** shows the tilt, distance, sideways error and edge error in pixels for the selected pair, using the current unsaved fit. It says in the result or not in the result yet, and notes Same view as pair 12 when a fitted unkept pair falls in an existing view.
+- **Last change** compares the new result with the previous live result: rotation change in degrees and movement of the point 2 m in front of the camera in millimetres.
+- Without a result, the readout gives the reason, such as fewer than 3 kept pairs or how many clearly different tilts were found.
+- When kept planes are larger than the board, the live result still includes them and shows a warning text. The **Solve kept pairs** button asks for confirmation before solving them.
+
+The colour checkboxes keep their state while a result exists. When there is no result, **Color points from camera** and **Show projection** are unticked and disabled, with a tooltip explaining why. No error limits are validated yet, so the readout does not mark numbers as good or bad.
+
+### Show projection
+
+Tick **Show projection** in the camera view header to draw the result on the camera image. Fitted board points are small red dots; LiDAR edge points and fitted edge lines are gold; paper edges from the camera board pose are thin cyan lines. The overlay uses the displayed image's intrinsics and distortion, so it stays aligned with **Rectify image** on or off. Points behind the camera or outside the image are skipped. Zoom and pan are kept when the checkbox is toggled or the pair changes. If the pair has no fitted plane, the caption asks you to fit the board first.
+
 ### Solving and checking
 
 Keep at least three pairs with clearly different board tilts and the same target, camera and LiDAR topics, intrinsics and sheet width. **Solve kept pairs** writes `experimental_extrinsics.json` in the open dataset, or in `lidar_camera_calibration/` for timeline reviews. It maps LiDAR coordinates into the camera optical frame with `p_camera_optical = rotation @ p_lidar + translation_m` and reports a normal condition number; a larger condition number indicates poorer orientation diversity.
 
-After solving, the app lists pairs that disagree with the rest. Check their selection, or reject them and solve again. Enable **Color points from camera** for a visual check of the projection.
+After using **Solve kept pairs**, the app lists pairs that disagree with the rest. Check their selection, or reject them and solve again. Enable **Color points from camera** to colour the point cloud from the camera image as a visual check.
 
 This calibration estimate is experimental: inspect individual fits and residuals, capture diverse independent validation data, and do not treat low training error or a plausible projection as proof of accuracy. RGB projection has no occlusion or motion compensation.
 
@@ -118,5 +136,5 @@ This calibration estimate is experimental: inspect individual fits and residuals
 - Project files use absolute recording paths and version 1. Multiple projects can reference the same recordings. No source file is extracted, copied or modified.
 - Playback timing is best-effort, not lossless real-time playback. The nearest camera image must fall within a 50 ms header difference in the Bag viewer. Close header times do not prove that sensors were synchronized.
 - Camera calibration holdout frames come from the same session and do not replace an independent capture.
-- Camera-LiDAR calibration is experimental and has no accepted transform or ROS TF/URDF export. The solved transform is exported as `experimental_extrinsics.json`. RGB projection has no occlusion or motion compensation.
+- Camera-LiDAR calibration is experimental and has no accepted transform or ROS TF/URDF export. Only **Solve kept pairs** exports the solved transform as `experimental_extrinsics.json`; the live result in the panel is not saved automatically. RGB projection and Show projection have no occlusion or motion compensation.
 - Standalone images and point clouds in the `images/` and `pointclouds/` project folders are reserved for future workflows.

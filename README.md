@@ -30,7 +30,7 @@ The first run installs the dependencies into `.venv`.
 4. Press **Fit plane** (F). Red points should cover only the board. If a hand or clothing is included, hold Ctrl + Shift and left-drag around it to remove it from the selection and fit.
 5. Click **Keep** (K) for a good pair, **Reject** (R), or **Reset** (U). Use **Clear** (C) to start the selection again.
 6. Keep at least three pairs with clearly different board tilts, then click **Solve kept pairs**. Check pairs that disagree with the rest, reject bad ones, and solve again.
-7. Turn on **Color points from camera** to inspect the projection, then check the result against separate recordings before you use it.
+7. The result updates as you keep, reject, or reset pairs. Turn on **Show projection** to check the fitted board, LiDAR edges and paper edges on the camera image, or **Color points from camera** to colour the cloud. Check the result against separate recordings before you use it.
 
 ## Links
 
