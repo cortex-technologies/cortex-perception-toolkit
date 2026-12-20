@@ -110,7 +110,7 @@ def restore_plane(plane, point_count):
             'rms_m':plane['rms_m'], 'extent_m':np.asarray(plane['extent_m']), 'inliers':inliers}
 
 
-def board_edges(xyz, rings, inliers, normal, center, sheet_width_m, plane_tol=.03, gap=.03, width_tol=.035):
+def board_edges(xyz, rings, inliers, normal, center, sheet_width_m, plane_tol=.03, gap=.03, width_tol=.035, excluded=None):
     """Find chords across the sheet plane per LiDAR ring and return their endpoints and midpoints."""
     empty={'left':np.empty((0,3)),'right':np.empty((0,3)),'midpoints':np.empty((0,3)),'indices':np.empty(0,dtype=int)}
     xyz=np.asarray(xyz,dtype=float);center=np.asarray(center,dtype=float);normal=np.asarray(normal,dtype=float)
@@ -119,6 +119,9 @@ def board_edges(xyz, rings, inliers, normal, center, sheet_width_m, plane_tol=.0
     if len(rings)!=len(xyz): raise ValueError('Ring labels must align with XYZ')
     inliers=np.asarray(inliers,dtype=bool)
     if len(inliers)!=len(xyz): raise ValueError('Inliers must align with XYZ')
+    if excluded is not None:
+        excluded=np.asarray(excluded,dtype=bool)
+        if len(excluded)!=len(xyz): raise ValueError('Excluded points must align with XYZ')
     width=float(sheet_width_m)
     near=np.linalg.norm(xyz-center,axis=1)<1.2*width
     on=near&(np.abs((xyz-center)@normal)<plane_tol)
@@ -131,6 +134,7 @@ def board_edges(xyz, rings, inliers, normal, center, sheet_width_m, plane_tol=.0
         segments=np.split(np.arange(len(i)),breaks+1)
         run=max(segments,key=lambda q:inliers[i[q]].sum())
         if inliers[i[run]].sum()<15: continue
+        if excluded is not None and (excluded[i[run[0]]] or excluded[i[run[-1]]]): continue
         a,b=p[run[0]],p[run[-1]]
         if abs(np.linalg.norm(b-a)-width)<width_tol:
             left.append(a);right.append(b);midpoints.append((a+b)/2);indices+=[i[run[0]],i[run[-1]]]
