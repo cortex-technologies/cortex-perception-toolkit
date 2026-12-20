@@ -1,6 +1,8 @@
 [project]
 name = "cortex-perception-toolkit"
 version = "0.1.0"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 description = "Cortex Perception robotics bag inspection and calibration toolkit"
 requires-python = ">=3.12,<3.13"
 dependencies = [
