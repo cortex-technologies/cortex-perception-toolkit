@@ -35,6 +35,8 @@ def filter_matches(name,state):
     if name=='Kept':return state=='keep'
     return True
 
+START_HINT='Add recordings in Bag viewer, choose topics and intrinsics, then load a pair.'
+
 class LidarCameraPanel(QtWidgets.QWidget):
     def __init__(self,window):
         super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.key=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.review_changed=False;self._has_baseline=False;self._saved_selection=None;self._saved_plane=None
@@ -92,7 +94,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.reject_button=QtWidgets.QPushButton('Reject');self.reject_button.setIcon(theme.icon('x',theme.REJECT));self.reject_button.clicked.connect(lambda:self.decision('reject'));controls.addWidget(self.reject_button)
         self.reset_button=QtWidgets.QPushButton('Reset');self.reset_button.setIcon(theme.icon('undo'));self.reset_button.setToolTip('Mark as unreviewed');self.reset_button.clicked.connect(lambda:self.decision('unreviewed'));controls.addWidget(self.reset_button)
         self.filter_combo=QtWidgets.QComboBox();self.filter_combo.addItems(FILTERS);self.filter_combo.setCurrentText('Not rejected');self.filter_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);self.filter_combo.setToolTip(self.filter_combo.currentText());self.filter_combo.currentTextChanged.connect(self.filter_changed);self.filter_combo.hide();controls.addWidget(self.filter_combo)
-        bar,foot=footer();self.status=ElidedLabel('Add recordings in Bag viewer, choose topics and intrinsics, then load a pair.');self.status.setObjectName('secondary');foot.addWidget(self.status,1);self.progress=QtWidgets.QLabel('');self.progress.setObjectName('secondary');self.progress.hide();foot.addWidget(self.progress);outer.addWidget(bar)
+        bar,foot=footer();self.status=ElidedLabel(START_HINT);self.status.setObjectName('secondary');foot.addWidget(self.status,1);self.progress=QtWidgets.QLabel('');self.progress.setObjectName('secondary');self.progress.hide();foot.addWidget(self.progress);outer.addWidget(bar)
         for key,fn in [('K',lambda:self.shortcut_decision('keep')),('R',lambda:self.shortcut_decision('reject')),('U',lambda:self.shortcut_decision('unreviewed')),('F',self.fit_selected),('C',self.clear_selection),('Left',lambda:self.step(-500_000_000)),('Right',lambda:self.step(500_000_000))]:
             shortcut=QtWidgets.QShortcut(QtGui.QKeySequence(key),self);shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut);shortcut.activated.connect(fn)
         self.board_timer=QtCore.QTimer(self);self.board_timer.setSingleShot(True);self.board_timer.setInterval(150);self.board_timer.timeout.connect(self.reanalyze)
@@ -261,7 +263,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.cursor=max(0,min(self.window.timeline.end_ns,self.window.cursor));self.update_time();self.load_reviews();self.update_transport();self.refresh_track();self.update_keep()
         if lost:self.status.setText('The dataset recording is no longer in this project. Switched to the timeline.')
     def reset(self):
-        self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.reset_changes();self.clear_edges();self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.caption.setText('Camera');self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([]);self.sync_dataset_controls()
+        self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.reset_changes();self.clear_edges();self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.caption.setText('Camera');self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([]);self.cursor=0;self.slider.setValue(0);self.time.setText('00:00.000');self.status.setText(START_HINT);self.sync_dataset_controls()
     def start_sampling(self):
         if not self.window.ensure_project():return
         timeline=self.window.timeline
