@@ -78,6 +78,25 @@ class SheetEdgeTests(unittest.TestCase):
         self.assertEqual(result['midpoints'].shape,(1,3));np.testing.assert_allclose(result['midpoints'][0],[-1,0,0],atol=1e-9)
         np.testing.assert_allclose(np.linalg.norm(result['right'][0]-result['left'][0]),width,atol=1e-9)
 
+    def test_excluded_hand_endpoint_drops_the_ring_and_middle_exclusions_do_not(self):
+        width=.594;rows=(-.15,-.05,.05,.15);xs=np.linspace(-width/2,width/2,60);points=[];rings=[]
+        for ring,y in enumerate(rows):
+            for x in xs:points.append([x,y,0.]);rings.append(ring)
+            if ring in (1,2):
+                for x in (width/2+.01,width/2+.017):points.append([x,y,0.]);rings.append(ring)
+        points=np.asarray(points,float);rings=np.asarray(rings);inliers=np.abs(points[:,0])<=.11
+        baseline=board_edges(points,rings,inliers,[0,0,1],[0,0,0],width);same=board_edges(points,rings,inliers,[0,0,1],[0,0,0],width,excluded=None)
+        for key in baseline:np.testing.assert_array_equal(baseline[key],same[key])
+        self.assertEqual(baseline['midpoints'].shape,(4,3));self.assertTrue(np.any(np.abs(baseline['midpoints'][:,0])>.005))
+        hand=np.isin(rings,(1,2))&(points[:,0]>width/2)
+        result=board_edges(points,rings,inliers,[0,0,1],[0,0,0],width,excluded=hand)
+        self.assertEqual(result['midpoints'].shape,(2,3));np.testing.assert_allclose(result['midpoints'][:,0],0,atol=1e-9);np.testing.assert_allclose(sorted(result['midpoints'][:,1]),[rows[0],rows[3]],atol=1e-9)
+        middle=np.abs(points[:,0])<.05;kept=board_edges(points,rings,inliers,[0,0,1],[0,0,0],width,excluded=middle)
+        for k in baseline:np.testing.assert_array_equal(baseline[k],kept[k])
+    def test_excluded_mask_must_align_with_xyz(self):
+        width=.594;xs=np.linspace(-width/2,width/2,60);points=np.column_stack([xs,np.zeros_like(xs),np.zeros_like(xs)]);rings=np.zeros(len(xs),int);inliers=np.ones(len(xs),bool)
+        with self.assertRaises(ValueError):board_edges(points,rings,inliers,[0,0,1],[0,0,0],width,excluded=np.zeros(len(xs)-1,bool))
+
     def test_refine_rejects_nonfinite_input(self):
         board=Board('checkerboard',9,6,.04,.015).to_dict()
         rows=[{'camera_rvec':[0,0,0],'camera_tvec':[0,0,1],'board':board,'plane_points_m':[[0,0,0]],'edges':{'midpoints':[[.16,0,0]]}}]
