@@ -1,5 +1,6 @@
 """Cortex Perception offline bag viewer."""
 import argparse
+import os
 import sys
 import time
 import traceback
@@ -12,6 +13,7 @@ from .project import Project, load_project, save_project, move_bag, create_proje
 from .timeline import SequenceTimeline
 from .camera_panel import CameraPanel
 from .lidar_camera_panel import LidarCameraPanel
+from .interrupts import install_interrupt_handler
 from .track import Track, bag_segments
 from .widgets import IMAGE_HINT, ElidedLabel, ImageView, ResetButton, caption, footer, page_header, to_qimage, topic_tooltip, view_column, views_splitter
 
@@ -540,6 +542,7 @@ def install_excepthook():
     active=False
     def hook(exc_type,exc,tb):
         nonlocal active
+        if issubclass(exc_type,KeyboardInterrupt):os._exit(130);return
         if active:return
         active=True
         try:
@@ -549,5 +552,5 @@ def install_excepthook():
     sys.excepthook=hook
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',nargs='?');a=p.parse_args();app=QtWidgets.QApplication(sys.argv);app.setApplicationName('Cortex Perception');install_excepthook();window=Window(a.project);window.show();sys.exit(app.exec_())
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',nargs='?');a=p.parse_args();app=QtWidgets.QApplication(sys.argv);app.setApplicationName('Cortex Perception');install_excepthook();window=Window(a.project);handler=install_interrupt_handler(app,window);window.show();code=app.exec_();handler.uninstall();sys.exit(130 if handler.interrupted else code)
 if __name__=='__main__':main()
