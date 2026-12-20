@@ -19,9 +19,9 @@ from .lidar_camera_dataset import sample_pairs, load_pairs
 from .lidar_camera_core import board_edges, fit_plane, screen_rectangle_mask, serialize_plane, restore_plane, colorize_cloud
 
 SELECT_HINT='Point cloud · nothing selected';EDGE_COLOR=(.95,.82,.25,1.)
-MOUSE_HINT='Shift + left-drag selects · left-drag rotates · middle-drag pans · scroll zooms · double-click resets'
+MOUSE_HINT='Shift + left-drag selects · Ctrl + Shift + left-drag removes · left-drag rotates · middle-drag pans · scroll zooms · double-click resets'
 STATE_WORDS={'keep':'Kept','reject':'Rejected','unreviewed':'Unreviewed'}
-NEXT_STEPS=('Open a dataset or load a pair to begin.','Next: load the camera intrinsics, so the board can be found in the photo.','The board was not found in this photo. Reject the pair (R) or check the target settings.','This pair is rejected. To keep it, select the board and fit it.','Next: hold Shift and drag a box around the board.','Next: press Fit plane (F), or drag another box to trim the selection.','Next: check that red covers only the board, then press Keep (K) to save it.','Saved. Go to the next pair.','This pair is rejected. The board was not found in its photo.')
+NEXT_STEPS=('Open a dataset or load a pair to begin.','Next: load the camera intrinsics, so the board can be found in the photo.','The board was not found in this photo. Reject the pair (R) or check the target settings.','This pair is rejected. To keep it, select the board and fit it.','Next: hold Shift and drag a box around the board.','Next: press Fit plane (F), drag another box to trim the selection, or hold Ctrl + Shift and drag to remove points.','Next: check that red covers only the board. Cut out anything else with Ctrl + Shift + drag, then press Keep (K) to save it.','Saved. Go to the next pair.','This pair is rejected. The board was not found in its photo.')
 FILTERS=('All pairs','Not rejected','Unreviewed','Kept')
 FILTER_PHRASES={'All pairs':'pairs','Not rejected':'pairs that aren\'t rejected','Unreviewed':'unreviewed pairs','Kept':'kept pairs'}
 def review_state(entry):
@@ -39,7 +39,7 @@ START_HINT='Add recordings in Bag viewer, choose topics and intrinsics, then loa
 
 class LidarCameraPanel(QtWidgets.QWidget):
     def __init__(self,window):
-        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.key=None;self.xyz=None;self.colors=None;self.selection=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.review_changed=False;self._has_baseline=False;self._saved_selection=None;self._saved_plane=None
+        super().__init__();self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Ignored);self.window=window;self.worker=None;self.pair=None;self.key=None;self.xyz=None;self.colors=None;self.selection=None;self.removed=None;self.fit=None;self.edges=None;self.edges_available=False;self.pose=None;self.intrinsics=None;self.intrinsics_path=None;self.intrinsics_hash=None;self._rectified=None;self._rectified_for=None;self.cursor=0;self.reviews={};self.review_path=None;self.result=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.review_changed=False;self._has_baseline=False;self._saved_selection=None;self._saved_plane=None
         outer=QtWidgets.QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
         self.dataset_label=QtWidgets.QLabel('No dataset open · browsing timeline');self.dataset_label.setObjectName('secondary')
         header,top=page_header('Camera-LiDAR calibration',window);top.addWidget(self.dataset_label);outer.addWidget(header)
@@ -49,7 +49,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.fit_button=QtWidgets.QPushButton('Fit plane');self.fit_button.setToolTip('Fit a plane to the selected points (F)');self.fit_button.clicked.connect(self.fit_selected);self.fit_button.setEnabled(False)
         self.clear_button=QtWidgets.QPushButton('Clear');self.clear_button.setToolTip('Clear the selection (C)');self.clear_button.clicked.connect(self.clear_selection)
         head=QtWidgets.QHBoxLayout();head.setContentsMargins(0,0,12,0);head.setSpacing(8);head.addWidget(self.metrics,1);head.addWidget(self.clear_button);head.addWidget(self.fit_button)
-        self.view=CloudView(selectable=True,point_size=3);self.view.rectangle_selected.connect(self.select_rectangle);column=view_column(head,self.view);self.hint=QtWidgets.QLabel('');self.hint.setObjectName('hint');self.hint.setWordWrap(True);column.layout().addWidget(self.hint);split.addWidget(column);split.setSizes([600,800])
+        self.view=CloudView(selectable=True,point_size=3);self.view.rectangle_selected.connect(self.select_rectangle);self.view.rectangle_removed.connect(self.remove_rectangle);column=view_column(head,self.view);self.hint=QtWidgets.QLabel('');self.hint.setObjectName('hint');self.hint.setWordWrap(True);column.layout().addWidget(self.hint);split.addWidget(column);split.setSizes([600,800])
         body.addWidget(split,1)
         self.camera=QtWidgets.QComboBox();self.cloud=QtWidgets.QComboBox();topic_tooltip(self.camera);topic_tooltip(self.cloud)
         self.boards=BoardFields(self);self.kind=self.boards.kind;self.cols=self.boards.cols;self.rows=self.boards.rows;self.square=self.boards.square;self.marker=self.boards.marker;self.dictionary=self.boards.dictionary
@@ -200,7 +200,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         rings=self.cloud_rings()
         if rings is None or len(rings)!=len(self.xyz):
             self.clear_edges();return
-        try:self.edges=board_edges(self.xyz,rings,self.fit['inliers'],self.fit['normal'],self.fit['center'],self.sheet_width.value())
+        try:self.edges=board_edges(self.xyz,rings,self.fit['inliers'],self.fit['normal'],self.fit['center'],self.sheet_width.value(),excluded=self.removed)
         except ValueError:self.edges={'left':np.empty((0,3)),'right':np.empty((0,3)),'midpoints':np.empty((0,3)),'indices':np.empty(0,dtype=int)}
         self.edges_available=True
     def sheet_width_changed(self,*_):
@@ -263,7 +263,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.cursor=max(0,min(self.window.timeline.end_ns,self.window.cursor));self.update_time();self.load_reviews();self.update_transport();self.refresh_track();self.update_keep()
         if lost:self.status.setText('The dataset recording is no longer in this project. Switched to the timeline.')
     def reset(self):
-        self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.reset_changes();self.clear_edges();self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.image.reset_view();self.caption.setText('Camera'+IMAGE_HINT);self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([]);self.cursor=0;self.slider.setValue(0);self.time.setText('00:00.000');self.status.setText(START_HINT);self.sync_dataset_controls()
+        self.pair=None;self.xyz=None;self.selection=None;self.removed=None;self.fit=None;self.reset_changes();self.clear_edges();self.reviews={};self.review_path=None;self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self._rectified=None;self._rectified_for=None;self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.clear_intrinsics();self.image.set_message('Camera image');self.image.reset_view();self.caption.setText('Camera'+IMAGE_HINT);self.view.clear_cloud();self.cloud_mode.setCurrentText('Gray');self.update_metrics();self.saved.clear();self.refresh_saved();self.update_kept();self.update_fit();self.update_keep();self.update_transport();self.slider.set_segments([]);self.cursor=0;self.slider.setValue(0);self.time.setText('00:00.000');self.status.setText(START_HINT);self.sync_dataset_controls()
     def start_sampling(self):
         if not self.window.ensure_project():return
         timeline=self.window.timeline
@@ -302,14 +302,14 @@ class LidarCameraPanel(QtWidgets.QWidget):
         missing={p['sample_source'] for p in manifest['pairs']} - available
         if missing:raise ValueError('Add the dataset recordings to this project first: '+', '.join(sorted(missing)))
         if self.camera.findText(manifest['camera_topic'])<0 or self.cloud.findText(manifest['cloud_topic'])<0:raise ValueError('Dataset topics are unavailable in the project recordings')
-        self.dataset_dir=Path(directory);self.dataset=manifest;self.dataset_index=0;self.reset_changes();self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera'+IMAGE_HINT);self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb()
+        self.dataset_dir=Path(directory);self.dataset=manifest;self.dataset_index=0;self.reset_changes();self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.removed=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera'+IMAGE_HINT);self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb()
         self.camera.setCurrentText(manifest['camera_topic']);self.cloud.setCurrentText(manifest['cloud_topic']);self.skew.setValue(manifest['max_skew_ns']/1e6);self.dataset_label.setText(f"Dataset: {self.dataset_dir.name} · {len(manifest['pairs'])} pairs")
         self.load_reviews();self.auto_load_intrinsics();self.update_transport();self.refresh_track();self.update_keep();self.camera.setEnabled(False);self.cloud.setEnabled(False);self.skew.setEnabled(False)
         start=self.first_matching_pair()
         if self.busy():self.worker.finished.connect(lambda:QtCore.QTimer.singleShot(0,lambda:self.open_dataset_pair(start)))
         else:self.open_dataset_pair(start)
     def manual_mode(self):
-        self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.reset_changes();self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera'+IMAGE_HINT);self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb();self.load_reviews();self.update_transport();self.update_time();self.refresh_track();self.update_keep()
+        self.dataset_dir=None;self.dataset=None;self.dataset_index=0;self.reset_changes();self.dataset_label.setText('No dataset open · browsing timeline');self.camera.setEnabled(True);self.cloud.setEnabled(True);self.skew.setEnabled(True);self.pair=None;self.xyz=None;self.pose=None;self.fit=None;self.clear_edges();self.selection=None;self.removed=None;self.result=None;self._rectified=None;self._rectified_for=None;self.view.clear_cloud();self.caption.setText('Camera'+IMAGE_HINT);self.update_metrics();self.update_fit();self.rgb.setChecked(False);self.update_rgb();self.load_reviews();self.update_transport();self.update_time();self.refresh_track();self.update_keep()
     def open_dataset_pair(self,index):
         if not self.dataset:return
         self.dataset_index=max(0,min(len(self.dataset['pairs'])-1,index));entry=self.dataset['pairs'][self.dataset_index]
@@ -444,7 +444,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
         raw=json.dumps([im.source,im.record_ns,pc.source,pc.record_ns,camera,cloud],separators=(',',':'))
         return hashlib.sha256(raw.encode()).hexdigest()[:20]
     def loaded(self,data):
-        im,pc,image,cloud,camera,topic=data;self.pair=None;self.xyz=None;self.selection=None;self.fit=None;self.reset_changes();self.clear_edges();self.pose=None;self._rectified=None;self._rectified_for=None
+        im,pc,image,cloud,camera,topic=data;self.pair=None;self.xyz=None;self.selection=None;self.removed=None;self.fit=None;self.reset_changes();self.clear_edges();self.pose=None;self._rectified=None;self._rectified_for=None
         self.image.set_message('No matched image');self.caption.setText('Camera'+IMAGE_HINT);self.view.clear_cloud();self.update_metrics();self.update_fit();self.update_keep()
         if im is None or pc is None or image is None or cloud is None:self.status.setText('No pair within the selected header skew at this position. Try another time or increase the limit; missing headers cannot be paired.');return
         if self.dataset:
@@ -454,8 +454,9 @@ class LidarCameraPanel(QtWidgets.QWidget):
         self.pair=(im,pc,image,camera,topic);self.xyz,self.colors=cloud;self.key=self.pair_key(im,pc,camera,topic);self.review_path=self.review_file()
         try:self.reviews=json.loads(self.review_path.read_text()).get('pairs',{}) if self.review_path.exists() else {}
         except (OSError,ValueError) as e:self.status.setText('Could not load reviews: '+str(e));return
-        entry=self.reviews.get(self.key,{});indices=entry.get('selection_indices')
+        entry=self.reviews.get(self.key,{});indices=entry.get('selection_indices');removed=entry.get('removed_indices')
         if indices is not None and all(0<=x<len(self.xyz) for x in indices):self.selection=np.zeros(len(self.xyz),dtype=bool);self.selection[indices]=True
+        if removed is not None and all(0<=x<len(self.xyz) for x in removed):self.removed=np.zeros(len(self.xyz),dtype=bool);self.removed[removed]=True
         if entry.get('plane'):
             try:self.fit=restore_plane(entry['plane'],len(self.xyz))
             except (ValueError,KeyError):self.fit=None
@@ -482,15 +483,29 @@ class LidarCameraPanel(QtWidgets.QWidget):
         parts.append(reason);self.status.setText(' · '.join(parts))
         self.status.setToolTip((detail+'\n' if detail else '')+'Header times being close does not prove the sensors were synchronized.')
         self.update_keep()
+    def rectangle_mask(self,rect):
+        w,h=self.view.width(),self.view.height();viewport=(0,0,w,h);q=self.view.projectionMatrix(viewport,viewport)*self.view.viewMatrix();matrix=np.array([[q.row(i)[j] for j in range(4)] for i in range(4)])
+        return screen_rectangle_mask(self.xyz,matrix,(w,h),(rect.left(),rect.top(),rect.right(),rect.bottom()))
     def select_rectangle(self,rect):
         if self.xyz is None:return
-        w,h=self.view.width(),self.view.height();viewport=(0,0,w,h);q=self.view.projectionMatrix(viewport,viewport)*self.view.viewMatrix();matrix=np.array([[q.row(i)[j] for j in range(4)] for i in range(4)])
-        selected=screen_rectangle_mask(self.xyz,matrix,(w,h),(rect.left(),rect.top(),rect.right(),rect.bottom()))
+        selected=self.rectangle_mask(rect)
         if self.selection is not None:selected &= self.selection
         if not selected.any():QtWidgets.QMessageBox.warning(self,'No points selected','Rotate the cloud or clear the selection and try again.');return
         self.selection=selected;self.fit=None;self.review_changed=True;self.clear_edges();self.update_fit();self.draw_cloud();self.update_keep()
+    def remove_rectangle(self,rect):
+        if self.xyz is None or self.selection is None:return
+        hit=self.rectangle_mask(rect)&self.selection
+        if not hit.any():self.status.setText('No selected points in the box to remove.');return
+        if np.array_equal(hit,self.selection):QtWidgets.QMessageBox.warning(self,'Whole selection','Removing this box would remove the whole selection. Use Clear to start again.');return
+        had_fit=self.fit is not None;self.selection=self.selection & ~hit;self.removed=hit.copy() if self.removed is None else (self.removed | hit);self.review_changed=True
+        if had_fit:self.fit=None;self.clear_edges()
+        self.update_fit()
+        if had_fit:
+            self.fit_selected()
+            if self.fit is None:self.draw_cloud();self.update_keep()
+        else:self.clear_edges();self.draw_cloud();self.update_keep()
     def clear_selection(self):
-        self.selection=None;self.fit=None;self.review_changed=True;self.clear_edges();self.update_fit();self.draw_cloud();self.update_keep()
+        self.selection=None;self.removed=None;self.fit=None;self.review_changed=True;self.clear_edges();self.update_fit();self.draw_cloud();self.update_keep()
     def fit_selected(self):
         if self.xyz is None or self.selection is None:QtWidgets.QMessageBox.warning(self,'Select the board','Shift-drag around board points first.');return
         try:
@@ -537,7 +552,7 @@ class LidarCameraPanel(QtWidgets.QWidget):
             if n>200:indices=indices[np.linspace(0,n-1,200).round().astype(int)]
             plane_points=np.asarray(self.xyz[indices],dtype=float).tolist()
         edges={key:np.asarray(self.edges[key],dtype=float).reshape(-1,3).tolist() for key in ('left','right','midpoints')} if self.edges is not None else {'left':[],'right':[],'midpoints':[]}
-        entry={'id':self.key,'decision':value,'source':im.source,'image_record_ns':im.record_ns,'lidar_record_ns':pc.record_ns,'image_header_ns':im.header_ns,'lidar_header_ns':pc.header_ns,'camera_topic':camera,'cloud_topic':cloud,'intrinsics_path':self.intrinsics_path,'intrinsics_sha256':self.intrinsics_hash,'board':self.board().to_dict(),'selection_indices':None if self.selection is None else np.flatnonzero(self.selection).tolist(),'plane':serialize_plane(self.fit) if self.fit is not None else None,'plane_points_m':plane_points,'sheet_width_m':float(self.sheet_width.value()),'edges':edges,'camera_rvec':self.pose.get('rvec') if self.pose else None,'camera_tvec':self.pose.get('tvec') if self.pose else None}
+        entry={'id':self.key,'decision':value,'source':im.source,'image_record_ns':im.record_ns,'lidar_record_ns':pc.record_ns,'image_header_ns':im.header_ns,'lidar_header_ns':pc.header_ns,'camera_topic':camera,'cloud_topic':cloud,'intrinsics_path':self.intrinsics_path,'intrinsics_sha256':self.intrinsics_hash,'board':self.board().to_dict(),'selection_indices':None if self.selection is None else np.flatnonzero(self.selection).tolist(),'removed_indices':None if self.removed is None else np.flatnonzero(self.removed).tolist(),'plane':serialize_plane(self.fit) if self.fit is not None else None,'plane_points_m':plane_points,'sheet_width_m':float(self.sheet_width.value()),'edges':edges,'camera_rvec':self.pose.get('rvec') if self.pose else None,'camera_tvec':self.pose.get('tvec') if self.pose else None}
         if self.pose:entry.update(camera_normal=self.pose['camera_normal'],camera_center=self.pose['camera_center'],reprojection_rms_px=self.pose['reprojection_rms_px'])
         self.reviews[self.key]=entry
         try:save_json(self.review_path,{'version':1,'pairs':self.reviews})

@@ -566,8 +566,8 @@ class ReviewModeTests(unittest.TestCase):
             saved=panel.reviews;panel.reviews={panel.key:{'decision':'reject'}};check('This pair is rejected. The board was not found in its photo.');panel.reviews=saved
             panel.pose={};panel.reviews={'k':{'decision':'reject'}};panel.selection=None;check('This pair is rejected. To keep it, select the board and fit it.')
             panel.reviews={'k':{'decision':'unreviewed'}};check('Next: hold Shift and drag a box around the board.')
-            panel.selection=np.array([True,False]);panel.fit=None;check('Next: press Fit plane (F), or drag another box to trim the selection.')
-            panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.reviews={'k':{'decision':'keep'}};panel.review_changed=True;check('Next: check that red covers only the board, then press Keep (K) to save it.')
+            panel.selection=np.array([True,False]);panel.fit=None;check('Next: press Fit plane (F), drag another box to trim the selection, or hold Ctrl + Shift and drag to remove points.')
+            panel.fit={'inliers':np.zeros(2,bool),'rms_m':.001,'extent_m':(.1,.1)};panel.reviews={'k':{'decision':'keep'}};panel.review_changed=True;check('Next: check that red covers only the board. Cut out anything else with Ctrl + Shift + drag, then press Keep (K) to save it.')
             panel.review_changed=False;check('Saved. Go to the next pair.')
             self.assertEqual(len(set(heights)),1)
     def test_keep_is_disabled_until_refit_and_shortcuts_respect_button_state(self):
@@ -587,7 +587,7 @@ class ReviewModeTests(unittest.TestCase):
                 panel.reviews={'k':{'decision':'keep'}};panel.review_changed=True;panel.update_keep();shortcuts['R'].activated.emit();self.assertEqual(decision.call_args.args[0],'reject')
             with patch('cortex_perception.lidar_camera_panel.fit_plane',return_value={'normal':np.array([0,0,1.]),'center':np.zeros(3),'rms_m':.001,'extent_m':np.array([.1,.1]),'inliers':np.array([True,False])}),patch.object(panel.view,'set_cloud'):
                 panel.review_changed=False;panel.fit_selected()
-            self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Save the new fit (K)');self.assertEqual(panel.next_step(),'Next: check that red covers only the board, then press Keep (K) to save it.')
+            self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Save the new fit (K)');self.assertEqual(panel.next_step(),'Next: check that red covers only the board. Cut out anything else with Ctrl + Shift + drag, then press Keep (K) to save it.')
             with patch.object(panel,'decision') as decision:
                 shortcuts['K'].activated.emit();self.assertEqual(decision.call_args.args[0],'keep')
     def test_filter_steps_in_both_directions_and_stops_at_the_ends(self):
@@ -656,3 +656,82 @@ class ReviewModeTests(unittest.TestCase):
             with patch.object(panel,'open_dataset_pair'):
                 panel.set_dataset(directory,manifest)
             self.assertIs(panel.intrinsics,sentinel);self.assertEqual(panel.intrinsics_path,'/keep.yaml');self.assertEqual(panel.intrinsics_hash,'abc');self.assertEqual(panel.intrinsic_label.text(),'keep.yaml');self.assertEqual(panel.intrinsic_label.toolTip(),'/keep.yaml')
+
+class RemoveZoneTests(unittest.TestCase):
+    def panel(self,root,rows=5,cols=8):
+        import numpy as np
+        from types import SimpleNamespace
+        w=Window(settings=settings(root));self.addCleanup(w.close);w.schedule=lambda:None;w.project_path=root/'p.cortex.json';panel=w.lidar_camera_page
+        panel.review_path=root/'lidar_camera_calibration'/'reviews.json';panel.review_path.parent.mkdir(parents=True,exist_ok=True)
+        x=np.repeat(np.linspace(-.2,.2,cols),rows);y=np.tile(np.linspace(-.1,.1,rows),cols);xyz=np.column_stack([x,y,np.zeros(len(x))]).astype(np.float32)
+        im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+        panel.pair=(im,pc,None,'/camera','/cloud');panel.key=panel.pair_key(im,pc,'/camera','/cloud');panel.xyz=xyz;panel.colors=np.ones((len(xyz),4),np.float32);panel.selection=np.ones(len(xyz),bool);panel.removed=None;panel.fit=None;panel.pose={};panel.reviews={};panel.analyze_camera=lambda:None
+        return panel,xyz
+    def rect(self):return QtCore.QRect(0,0,10,10)
+    def test_removal_before_fit_shrinks_selection_and_records_removed(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d));mask=np.zeros(len(xyz),bool);mask[:8]=True
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud') as set_cloud:panel.remove_rectangle(self.rect())
+            self.assertIsNone(panel.fit);self.assertTrue(np.array_equal(panel.selection,~mask));self.assertTrue(np.array_equal(panel.removed,mask));self.assertTrue(panel.review_changed)
+            self.assertTrue(set_cloud.called);self.assertEqual(panel.metrics.text(),'32 points selected');self.assertTrue(panel.fit_button.isEnabled());self.assertFalse(panel.keep_button.isEnabled())
+    def test_removal_after_fit_refits_and_excludes_removed_points(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d));mask=np.zeros(len(xyz),bool);mask[:8]=True
+            with patch.object(panel.view,'set_cloud'):panel.fit_selected()
+            self.assertIsNotNone(panel.fit)
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud') as set_cloud:panel.remove_rectangle(self.rect())
+            self.assertIsNotNone(panel.fit);self.assertTrue(np.array_equal(panel.selection,~mask));self.assertTrue(np.array_equal(panel.removed,mask));self.assertFalse(panel.fit['inliers'][mask].any());self.assertTrue(panel.fit['inliers'].any());self.assertTrue(set_cloud.called)
+    def test_no_hit_and_whole_selection_are_refused(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d));sentinel={'inliers':np.zeros(len(xyz),bool)};panel.fit=sentinel;panel.review_changed=False
+            with patch.object(panel,'rectangle_mask',return_value=np.zeros(len(xyz),bool)),patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(panel.view,'set_cloud') as set_cloud:
+                panel.remove_rectangle(self.rect());warning.assert_not_called();set_cloud.assert_not_called()
+            self.assertIn('No selected points',panel.status.text());self.assertTrue(panel.selection.all());self.assertIsNone(panel.removed);self.assertIs(panel.fit,sentinel);self.assertFalse(panel.review_changed)
+            selection=panel.selection.copy()
+            with patch.object(panel,'rectangle_mask',return_value=selection.copy()),patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(panel.view,'set_cloud') as set_cloud:
+                panel.remove_rectangle(self.rect());warning.assert_called_once();set_cloud.assert_not_called()
+            self.assertEqual(warning.call_args.args[1],'Whole selection');self.assertIn('whole selection',warning.call_args.args[2]);self.assertIn('Clear',warning.call_args.args[2]);self.assertTrue(np.array_equal(panel.selection,selection));self.assertIsNone(panel.removed);self.assertIs(panel.fit,sentinel);self.assertFalse(panel.review_changed)
+    def test_failed_refit_keeps_the_removal_and_clears_the_plane_and_edges(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d),rows=3,cols=4);mask=np.zeros(len(xyz),bool);mask[:4]=True
+            with patch.object(panel.view,'set_cloud'):panel.fit_selected()
+            self.assertIsNotNone(panel.fit);panel.edges={'left':np.zeros((1,3))};panel.edges_available=True
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(panel.view,'set_cloud') as set_cloud:panel.remove_rectangle(self.rect())
+            warning.assert_called_once();self.assertEqual(warning.call_args.args[1],'Plane fit failed');self.assertIsNone(panel.fit);self.assertIsNone(panel.edges);self.assertFalse(panel.edges_available);self.assertTrue(np.array_equal(panel.selection,~mask));self.assertTrue(np.array_equal(panel.removed,mask));self.assertTrue(panel.review_changed);self.assertEqual(panel.metrics.text(),'8 points selected');self.assertTrue(set_cloud.called)
+    def test_clear_resets_removed(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d));panel.removed=np.zeros(len(xyz),bool);panel.removed[:3]=True;panel.selection=np.ones(len(xyz),bool);panel.fit={'inliers':np.ones(len(xyz),bool)}
+            with patch.object(panel.view,'set_cloud'):panel.clear_selection()
+            self.assertIsNone(panel.selection);self.assertIsNone(panel.removed);self.assertIsNone(panel.fit);self.assertTrue(panel.review_changed)
+    def test_keep_becomes_available_after_removal_on_a_kept_pair(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            panel,xyz=self.panel(Path(d));mask=np.zeros(len(xyz),bool);mask[:8]=True
+            with patch.object(panel.view,'set_cloud'):panel.fit_selected()
+            panel.pose={};panel.reviews={panel.key:{'decision':'keep'}};panel.mark_saved();panel.update_keep();self.assertFalse(panel.keep_button.isEnabled())
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud'):panel.remove_rectangle(self.rect())
+            self.assertTrue(panel.keep_button.isEnabled());self.assertEqual(panel.keep_button.toolTip(),'Save the new fit (K)')
+    def test_save_and_reload_round_trip_and_old_review_without_removed(self):
+        import json,numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);panel,xyz=self.panel(root);mask=np.zeros(len(xyz),bool);mask[:8]=True
+            with patch.object(panel.view,'set_cloud'):panel.fit_selected()
+            with patch.object(panel,'rectangle_mask',return_value=mask),patch.object(panel.view,'set_cloud'):panel.remove_rectangle(self.rect())
+            selection=panel.selection.copy();removed=panel.removed.copy()
+            with patch.object(QtWidgets.QMessageBox,'warning') as warning,patch.object(QtWidgets.QMessageBox,'question') as question,patch.object(panel.view,'set_cloud'):
+                panel.decision('keep')
+            warning.assert_not_called();question.assert_not_called();saved=json.loads(panel.review_path.read_text())['pairs'][panel.key];self.assertEqual(saved['removed_indices'],np.flatnonzero(removed).tolist());self.assertEqual(saved['selection_indices'],np.flatnonzero(selection).tolist())
+            panel.selection=None;panel.removed=None;panel.fit=None;panel.xyz=None;panel.pair=None;panel.reviews={}
+            from types import SimpleNamespace
+            im=SimpleNamespace(source='a.mcap',record_ns=1,header_ns=1_000_000);pc=SimpleNamespace(source='a.mcap',record_ns=2,header_ns=900_000)
+            with patch.object(panel.view,'set_cloud'),patch.object(panel,'refresh_track'):panel.loaded((im,pc,np.zeros((8,8,3),np.uint8),(xyz,np.ones((len(xyz),4),np.float32)),'/camera','/cloud'))
+            self.assertTrue(np.array_equal(panel.selection,selection));self.assertTrue(np.array_equal(panel.removed,removed))
+            data=json.loads(panel.review_path.read_text());data['pairs'][panel.key].pop('removed_indices',None);panel.review_path.write_text(json.dumps(data))
+            panel.selection=None;panel.removed=None;panel.fit=None;panel.xyz=None;panel.pair=None;panel.reviews={}
+            with patch.object(panel.view,'set_cloud'),patch.object(panel,'refresh_track'):panel.loaded((im,pc,np.zeros((8,8,3),np.uint8),(xyz,np.ones((len(xyz),4),np.float32)),'/camera','/cloud'))
+            self.assertTrue(np.array_equal(panel.selection,selection));self.assertIsNone(panel.removed)
