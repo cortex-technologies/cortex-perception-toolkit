@@ -162,7 +162,7 @@ def edge_segments(row, rotation, translation, camera_matrix, distortion=None):
     if len(errors)==2:output['error_px']=float(np.sqrt(np.mean(np.square(errors))))
     return output
 
-def edge_error_px(row, rotation, translation, camera_matrix):
+def edge_error_px(row, rotation, translation, camera_matrix=None):
     if camera_matrix is None:return None
     segments=edge_segments(row,rotation,translation,camera_matrix)
     if segments is None or not segments.get('enough_edges'):return None

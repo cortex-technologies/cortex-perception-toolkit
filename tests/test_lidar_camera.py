@@ -250,3 +250,10 @@ class EdgeErrorTests(unittest.TestCase):
                 if errors[key] is None:self.assertIsNone(residual[key])
                 else:self.assertAlmostEqual(errors[key],residual[key],places=10)
         self.assertTrue(any(residual['edge_error_px'] is not None for residual in result['residuals']))
+    def test_refine_weights_make_ten_copies_equal_to_one(self):
+        rows=[self.row(tilt=tilt)[0] for tilt in ((.05,-.03,.02),(-.4,.1,.05),(.2,-.35,-.04))]
+        R0=np.eye(3);t0=np.array([.04,-.02,.09]);one=refine_with_edges(R0,t0,rows)
+        ten=refine_with_edges(R0,t0,[rows[0]]*10+rows[1:],[.1]*10+[1.,1.])
+        np.testing.assert_allclose(ten[0],one[0],atol=1e-6);np.testing.assert_allclose(ten[1],one[1],atol=1e-6)
+        plain=refine_with_edges(R0,t0,rows,weights=[1.,1.,1.])
+        np.testing.assert_allclose(plain[0],one[0],atol=1e-10);np.testing.assert_allclose(plain[1],one[1],atol=1e-10)
