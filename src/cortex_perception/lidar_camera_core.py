@@ -190,7 +190,7 @@ def refine_with_edges(R, t, rows, weights=None):
     if R.shape!=(3,3) or t.shape!=(3,) or not np.isfinite(R).all() or not np.isfinite(t).all(): raise ValueError('Rotation and translation must be finite')
     if not rows: raise ValueError('At least one observation is required')
     weights=_validate_weights(weights,len(rows))
-    prepared=[]
+    base=[];rotations=[];translations=[];channels=[];scales=[];offsets=[];residual_weights=[]
     for index,row in enumerate(rows):
         try:
             rvec=np.asarray(row['camera_rvec'],dtype=float).reshape(-1);tvec=np.asarray(row['camera_tvec'],dtype=float).reshape(-1)
@@ -209,22 +209,21 @@ def refine_with_edges(R, t, rows, weights=None):
         if not np.isfinite(cx): raise ValueError('Board dimensions must be finite')
         if not len(pts) or not np.isfinite(pts).all(): raise ValueError('Plane points must be finite')
         if not np.isfinite(mids).all(): raise ValueError('Edge midpoints must be finite')
-        weight=None if weights is None else float(weights[index])
-        prepared.append((pts,Rb,tvec,cx,mids,weight))
-    blocks=[]
+        weight=None if weights is None else float(weights[index]);tv_board=tvec@Rb;count=len(pts)
+        base.append(pts@R.T);rotations.append(np.repeat(Rb[None,:,:],count,axis=0));translations.append(np.repeat(tv_board[None,:],count,axis=0))
+        channels.append(np.full(count,2,dtype=int));scales.append(np.full(count,3./(.01*np.sqrt(count))));offsets.append(np.zeros(count))
+        if weight is not None:residual_weights.append(np.full(count,weight))
+        if len(mids):
+            count=len(mids);scale=3./(.006*np.sqrt(count));base.append(mids@R.T);rotations.append(np.repeat(Rb[None,:,:],count,axis=0));translations.append(np.repeat(tv_board[None,:],count,axis=0))
+            channels.append(np.zeros(count,dtype=int));scales.append(np.full(count,scale));offsets.append(np.full(count,-cx*scale))
+            if weight is not None:residual_weights.append(np.full(count,weight))
+    base=np.concatenate(base);rotations=np.concatenate(rotations);translations=np.concatenate(translations)
+    channels=np.concatenate(channels);scales=np.concatenate(scales);offsets=np.concatenate(offsets);indices=np.arange(len(base))
     def residual(x):
-        Rc=cv2.Rodrigues(x[:3])[0]@R;tc=x[3:];out=[];blocks.clear()
-        for pts,Rb,tv,cx,mids,weight in prepared:
-            z=((Rc@pts.T).T+tc-tv)@Rb
-            plane=z[:,2]/.01/np.sqrt(len(z))*3;out.append(plane);blocks.append((plane.size,weight))
-            if len(mids):
-                q=((Rc@mids.T).T+tc-tv)@Rb;u=q[:,0]-cx;edge=u/.006/np.sqrt(len(u))*3;out.append(edge);blocks.append((edge.size,weight))
-        return np.concatenate(out)
-    residual_weights=None
-    if weights is not None:
-        probe=residual(np.r_[np.zeros(3),t])
-        residual_weights=np.concatenate([np.full(size,weight) for size,weight in blocks])
-    x=_least_squares(residual,np.r_[np.zeros(3),t],residual_weights)
+        delta=cv2.Rodrigues(x[:3])[0];tc=x[3:]
+        board=np.matmul((base@delta.T+tc)[:,None,:],rotations)[:,0,:]-translations
+        return board[indices,channels]*scales+offsets
+    x=_least_squares(residual,np.r_[np.zeros(3),t],None if weights is None else np.concatenate(residual_weights))
     return cv2.Rodrigues(x[:3])[0]@R,x[3:]
 
 
